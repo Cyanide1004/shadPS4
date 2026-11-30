@@ -229,7 +229,7 @@ struct ComputeProgram {
     }
 };
 
-static constexpr const BinaryInfo* SearchBinaryInfo(const u32* code) {
+static inline const BinaryInfo* SearchBinaryInfo(const u32* code) {
     if (!code) {
         return nullptr;
     }
@@ -250,10 +250,15 @@ static constexpr const BinaryInfo* SearchBinaryInfo(const u32* code) {
     return nullptr;
 }
 
-static constexpr std::optional<Shader::ShaderParams> GetParams(const auto& sh) {
+static inline std::optional<Shader::ShaderParams> GetParams(const auto& sh) {
     const auto* code = sh.template Address<u32*>();
     const auto* bininfo = SearchBinaryInfo(code);
     if (!bininfo || bininfo->length < sizeof(u32) || bininfo->length % sizeof(u32) != 0) {
+        return std::nullopt;
+    }
+    const auto byte_distance = static_cast<size_t>(reinterpret_cast<const u8*>(bininfo) -
+                                                   reinterpret_cast<const u8*>(code));
+    if (byte_distance < bininfo->length || byte_distance > bininfo->length + 64) {
         return std::nullopt;
     }
     return Shader::ShaderParams{
