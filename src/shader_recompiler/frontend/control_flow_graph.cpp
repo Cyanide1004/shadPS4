@@ -156,6 +156,7 @@ void CFG::EmitLabels() {
 
         pc += inst.length;
     }
+    AddLabel(pc);
     index_to_pc[inst_list.size()] = pc;
 
     // Sort labels to make sure block insertion is correct.
