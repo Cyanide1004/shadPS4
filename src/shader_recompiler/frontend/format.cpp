@@ -3381,8 +3381,7 @@ constexpr std::array<InstFormat, 256> InstructionFormatDS = {{
     {InstClass::GdsSync, InstCategory::DataShare, 3, 1, ScalarType::Undefined,
      ScalarType::Undefined},
     // 29 = DS_GWS_BARRIER
-    {InstClass::ScalarSync, InstCategory::FlowControl, 3, 1, ScalarType::Undefined,
-     ScalarType::Undefined},
+    {InstClass::ScalarSync, InstCategory::FlowControl, 3, 1, ScalarType::Any, ScalarType::Any},
     // 30 = DS_WRITE_B8
     {InstClass::DsIdxWr, InstCategory::DataShare, 3, 1, ScalarType::Uint32, ScalarType::Uint32},
     // 31 = DS_WRITE_B16
