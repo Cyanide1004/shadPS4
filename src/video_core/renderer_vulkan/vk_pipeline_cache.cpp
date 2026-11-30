@@ -150,11 +150,14 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         info.hw.gs.in_vertex_data_size = regs.vgt_esgs_ring_itemsize;
         info.hw.gs.out_vertex_data_size = regs.vgt_gs_vert_itemsize[0];
         info.hw.gs.mode = regs.vgt_gs_mode.mode;
-        const auto params_vc = AmdGpu::GetParams(regs.vs_program);
-        info.hw.gs.vs_copy = params_vc.code;
-        info.hw.gs.vs_copy_hash = params_vc.hash;
-        DumpShader(info.hw.gs.vs_copy, info.hw.gs.vs_copy_hash, Shader::HwStage::Vertex, 0,
-                   "copy.bin");
+        if (const auto params_vc = AmdGpu::GetParams(regs.vs_program)) {
+            info.hw.gs.vs_copy = params_vc->code;
+            info.hw.gs.vs_copy_hash = params_vc->hash;
+            DumpShader(info.hw.gs.vs_copy, info.hw.gs.vs_copy_hash, Shader::HwStage::Vertex, 0,
+                       "copy.bin");
+        } else {
+            LOG_WARNING(Render_Vulkan, "Shader binary info not found for geometry copy shader");
+        }
         break;
     }
     case HwStage::Vertex: {
@@ -576,8 +579,14 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
 
         const auto params = AmdGpu::GetParams(*pgm);
+        if (!params) {
+            LOG_WARNING(Render_Vulkan, "Shader binary info not found for {} stage", stage_in);
+            key.stage_hashes[stage_out_idx] = 0;
+            infos[stage_out_idx] = nullptr;
+            return false;
+        }
         std::tie(infos[stage_out_idx], modules[stage_out_idx], key.stage_hashes[stage_out_idx]) =
-            GetProgram(stage_in, stage_out, params, binding);
+            GetProgram(stage_in, stage_out, *params, binding);
         return true;
     };
 
@@ -647,7 +656,9 @@ bool PipelineCache::RefreshGraphicsStages() {
         }
         break;
     case AmdGpu::ShaderStageEnable::VgtStages::Vs:
-        bind_stage(HwStage::Vertex, SwStage::Vertex);
+        if (!bind_stage(HwStage::Vertex, SwStage::Vertex)) {
+            return false;
+        }
         break;
     default:
         LOG_WARNING(Render_Vulkan, "unimplemented shader stage {}", (u32)regs.stage_enable.raw);
@@ -675,9 +686,16 @@ bool PipelineCache::RefreshGraphicsStages() {
 bool PipelineCache::RefreshComputeKey() {
     Shader::Backend::Bindings binding{};
     const auto& cs_pgm = liverpool->GetCsRegs();
+    if (!cs_pgm.Address<u32*>()) {
+        return false;
+    }
     const auto cs_params = AmdGpu::GetParams(cs_pgm);
+    if (!cs_params) {
+        LOG_WARNING(Render_Vulkan, "Shader binary info not found for compute stage");
+        return false;
+    }
     std::tie(infos[0], modules[0], compute_key.value) =
-        GetProgram(HwStage::Compute, SwStage::Compute, cs_params, binding);
+        GetProgram(HwStage::Compute, SwStage::Compute, *cs_params, binding);
     return true;
 }
 
@@ -750,7 +768,9 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
     if (it == program->modules.end()) {
         auto new_info = Shader::Info(hw_stage, sw_stage, params);
-        module = CompileModule(new_info, runtime_info, params.code, perm_idx, binding);
+        const std::span<const u32> code =
+            program->code.empty() ? params.code : std::span<const u32>{program->code};
+        module = CompileModule(new_info, runtime_info, code, perm_idx, binding);
 
         RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
         program->AddPermut(module, std::move(spec));

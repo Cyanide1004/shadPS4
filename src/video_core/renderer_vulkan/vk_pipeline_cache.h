@@ -4,6 +4,7 @@
 #pragma once
 
 #include <variant>
+#include <vector>
 #include <tsl/robin_map.h>
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/recompiler.h"
@@ -47,11 +48,12 @@ struct Program {
     using ModuleList = boost::container::small_vector<Module, MaxPermutations>;
 
     Shader::Info info;
+    std::vector<u32> code{};
     ModuleList modules{};
 
     Program() = default;
     Program(Shader::HwStage stage, Shader::SwStage l_stage, Shader::ShaderParams params)
-        : info{stage, l_stage, params} {}
+        : info{stage, l_stage, params}, code{params.code.begin(), params.code.end()} {}
 
     void AddPermut(vk::ShaderModule module, Shader::StageSpecialization&& spec) {
         modules.emplace_back(module, std::move(spec));
