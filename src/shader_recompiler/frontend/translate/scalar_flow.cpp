@@ -10,6 +10,9 @@ void Translator::EmitFlowControl(const GcnInst& inst) {
     switch (inst.opcode) {
     case Opcode::S_BARRIER:
         return S_BARRIER();
+    case Opcode::DS_GWS_BARRIER:
+        LOG_WARNING(Render_Vulkan, "DS_GWS_BARRIER instruction approximated as S_BARRIER");
+        return S_BARRIER();
     case Opcode::S_TTRACEDATA:
         LOG_WARNING(Render_Vulkan, "S_TTRACEDATA instruction!");
         return;
