@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <optional>
 #include "common/assert.h"
 #include "common/types.h"
@@ -229,7 +230,7 @@ struct ComputeProgram {
     }
 };
 
-static inline const BinaryInfo* SearchBinaryInfo(const u32* code) {
+static constexpr const BinaryInfo* SearchBinaryInfo(const u32* code) {
     if (!code) {
         return nullptr;
     }
@@ -240,30 +241,20 @@ static inline const BinaryInfo* SearchBinaryInfo(const u32* code) {
             return info;
         }
     }
-    constexpr u32 search_limit = 0x4000;
-    const u32* end = code + search_limit;
-    for (const u32* it = code; it < end; ++it) {
-        if (const BinaryInfo* info = std::bit_cast<const BinaryInfo*>(it); info->Valid()) {
-            return info;
-        }
-    }
     return nullptr;
 }
 
-static inline std::optional<Shader::ShaderParams> GetParams(const auto& sh) {
+static constexpr std::optional<Shader::ShaderParams> GetParams(const auto& sh) {
     const auto* code = sh.template Address<u32*>();
     const auto* bininfo = SearchBinaryInfo(code);
     if (!bininfo || bininfo->length < sizeof(u32) || bininfo->length % sizeof(u32) != 0) {
         return std::nullopt;
     }
-    const auto byte_distance = static_cast<size_t>(reinterpret_cast<const u8*>(bininfo) -
-                                                   reinterpret_cast<const u8*>(code));
-    if (byte_distance < bininfo->length || byte_distance > bininfo->length + 64) {
-        return std::nullopt;
-    }
+    const size_t max_dwords = (static_cast<size_t>(code[1]) + 1) * 2;
+    const size_t code_dwords = std::min<size_t>(bininfo->length / sizeof(u32), max_dwords);
     return Shader::ShaderParams{
         .user_data = sh.user_data,
-        .code = std::span{code, bininfo->length / sizeof(u32)},
+        .code = std::span{code, code_dwords},
         .hash = bininfo->shader_hash,
     };
 }
