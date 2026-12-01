@@ -593,7 +593,13 @@ bool PipelineCache::RefreshGraphicsStages() {
     infos.fill(nullptr);
     modules.fill(nullptr);
 
-    bind_stage(HwStage::Fragment, SwStage::Fragment);
+    if (!bind_stage(HwStage::Fragment, SwStage::Fragment)) {
+        const auto* fs_pgm = regs.ProgramForStage(static_cast<u32>(HwStage::Fragment));
+        if (regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Fragment)) && fs_pgm &&
+            fs_pgm->Address<u32*>()) {
+            return false;
+        }
+    }
 
     const auto* fs_info = infos[static_cast<u32>(SwStage::Fragment)];
     key.mrt_mask = fs_info ? fs_info->mrt_mask : 0u;
