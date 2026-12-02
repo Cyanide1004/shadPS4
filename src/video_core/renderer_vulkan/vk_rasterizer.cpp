@@ -916,9 +916,16 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
         const auto tsharp = image_desc.GetSharp(stage);
         const auto data_fmt = tsharp.GetDataFmt();
         const auto num_fmt = tsharp.GetNumberFmt();
+        const u32 num_bindings = image_desc.NumBindings(stage);
+        ASSERT(num_images + num_bindings <= image_bindings.size());
+        const auto write_null_descriptor = [&] {
+            for (u32 i = 0; i < num_bindings; i++) {
+                image_bindings[num_images++].image_id = {};
+            }
+            write_image_descriptor(image_idx, num_bindings, image_desc.is_written);
+        };
         if (tsharp.Address() == 0 || data_fmt == AmdGpu::DataFormat::FormatInvalid) {
-            image_bindings[num_images++].image_id = {};
-            write_image_descriptor(image_idx, 1, image_desc.is_written);
+            write_null_descriptor();
             continue;
         }
 
@@ -929,13 +936,11 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
                         "data_format={}, num_format={}",
                         tsharp.Address(), tsharp.pitch, tsharp.width, static_cast<u32>(data_fmt),
                         static_cast<u32>(num_fmt));
-            image_bindings[num_images++].image_id = {};
-            write_image_descriptor(image_idx, 1, image_desc.is_written);
+            write_null_descriptor();
             continue;
         }
 
         const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
-        const u32 num_bindings = image_desc.NumBindings(stage);
 
         for (auto i = 0; i < num_bindings; i++) {
             auto& [image_id, desc] = image_bindings[num_images++];
@@ -961,11 +966,7 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
             if (desc.IsSubrectTexture(image->info)) {
                 continue;
             }
-            if (image->binding.is_bound) {
-                // The image is already bound. In case if it is about to be used as storage we
-                // need to force general layout on it.
-                image->binding.force_general |= image_desc.is_written;
-            }
+            image->binding.force_general |= image_desc.is_written;
             image->binding.is_bound = 1u;
         }
 
