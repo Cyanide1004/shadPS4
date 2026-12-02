@@ -279,6 +279,18 @@ void FoldDiscardCond(IR::Inst& inst) {
 }
 
 template <typename T>
+void FoldULessThan(IR::Inst& inst) {
+    if (FoldWhenAllImmediates(inst, [](T a, T b) { return a < b; })) {
+        return;
+    }
+    const IR::Value lhs{inst.Arg(0)};
+    const IR::Value rhs{inst.Arg(1)};
+    if (lhs == rhs || (rhs.IsImmediate() && Arg<T>(rhs) == 0)) {
+        inst.ReplaceUsesWithAndRemove(IR::Value{false});
+    }
+}
+
+template <typename T>
 void FoldAdd(IR::Block& block, IR::Inst& inst) {
     if (!FoldCommutative<T>(inst, [](T a, T b) { return a + b; })) {
         return;
@@ -452,11 +464,9 @@ void ConstantPropagation(IR::Block& block, IR::Inst& inst) {
         FoldWhenAllImmediates(inst, [](s64 a, s64 b) { return a < b; });
         return;
     case IR::Opcode::ULessThan32:
-        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a < b; });
-        return;
+        return FoldULessThan<u32>(inst);
     case IR::Opcode::ULessThan64:
-        FoldWhenAllImmediates(inst, [](u64 a, u64 b) { return a < b; });
-        return;
+        return FoldULessThan<u64>(inst);
     case IR::Opcode::SLessThanEqual32:
         FoldWhenAllImmediates(inst, [](s32 a, s32 b) { return a <= b; });
         return;

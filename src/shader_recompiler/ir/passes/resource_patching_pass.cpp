@@ -100,8 +100,14 @@ public:
 
     u32 Add(const BufferResource& desc) {
         const u32 index{Add(buffer_resources, desc, [&desc](const auto& existing) {
+            if (desc.sharp_fetch.summary == SharpFetch<AmdGpu::Buffer>::Summary::Invalid &&
+                (desc.is_written != existing.is_written ||
+                 desc.is_formatted != existing.is_formatted)) {
+                return false;
+            }
             return desc.sharp_fetch == existing.sharp_fetch && desc.post_op == existing.post_op &&
                    desc.post_op_dw1_mask == existing.post_op_dw1_mask &&
+                   desc.post_op_dw2_shift == existing.post_op_dw2_shift &&
                    desc.buffer_type == existing.buffer_type;
         })};
         auto& buffer = buffer_resources[index];
@@ -112,17 +118,15 @@ public:
     }
 
     u32 Add(const ImageResource& desc) {
-        const u32 index{Add(image_resources, desc, [&desc](const auto& existing) {
+        return Add(image_resources, desc, [&desc](const auto& existing) {
             return desc.sharp_fetch == existing.sharp_fetch && desc.is_array == existing.is_array &&
+                   desc.is_depth == existing.is_depth && desc.is_r128 == existing.is_r128 &&
+                   desc.is_atomic == existing.is_atomic && desc.is_written == existing.is_written &&
                    desc.mip_fallback_mode == existing.mip_fallback_mode &&
                    desc.constant_mip_index == existing.constant_mip_index &&
                    desc.post_op == existing.post_op &&
                    desc.post_op_dw1_mask == existing.post_op_dw1_mask;
-        })};
-        auto& image = image_resources[index];
-        image.is_atomic |= desc.is_atomic;
-        image.is_written |= desc.is_written;
-        return index;
+        });
     }
 
     u32 Add(const SamplerResource& desc) {
@@ -263,25 +267,32 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         const auto view_type = image.GetViewType(image_res.is_array);
 
         IR::Inst* body = inst.Arg(1).Inst();
-        const auto lod_arg = [&] -> IR::Value {
+        const auto [lod_arg, is_msaa] = [&] -> std::pair<IR::Value, bool> {
             switch (view_type) {
             case AmdGpu::ImageType::Color1D: // x, [lod]
-                return body->Arg(1);
+                return {body->Arg(1), false};
             case AmdGpu::ImageType::Color1DArray: // x, slice, [lod]
             case AmdGpu::ImageType::Color2D:      // x, y, [lod]
-                return body->Arg(2);
+                return {body->Arg(2), false};
             case AmdGpu::ImageType::Color2DArray: // x, y, slice, [lod]
             case AmdGpu::ImageType::Cube:         // x, y, face, [lod]
             case AmdGpu::ImageType::Color3D:      // x, y, z, [lod]
-                return body->Arg(3);
+                return {body->Arg(3), false};
             case AmdGpu::ImageType::Color2DMsaa:
+                return {body->Arg(2), true};
             case AmdGpu::ImageType::Color2DMsaaArray:
+                return {body->Arg(3), true};
             default:
                 UNREACHABLE_MSG("Invalid image type {}", view_type);
             }
         }();
 
-        if (lod_arg.IsImmediate()) {
+        if (is_msaa) {
+            if (!lod_arg.IsImmediate() || lod_arg.U32() != 0) {
+                UNREACHABLE_MSG(
+                    "Encountered a _mip instruction with MSAA image, and mipid is non-zero");
+            }
+        } else if (lod_arg.IsImmediate()) {
             image_res.mip_fallback_mode = MipStorageFallbackMode::ConstantIndex;
             image_res.constant_mip_index = lod_arg.U32();
         } else {
@@ -299,11 +310,13 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         case IR::Opcode::ImageSampleRaw: {
             IR::F32 fmaskx = ir.BitCast<IR::F32>(ir.Imm32(0x76543210));
             IR::F32 fmasky = ir.BitCast<IR::F32>(ir.Imm32(0xfedcba98));
-            inst.ReplaceUsesWith(ir.CompositeConstruct(fmaskx, fmasky));
+            inst.ReplaceUsesWith(
+                ir.CompositeConstruct(fmaskx, fmasky, ir.Imm32(0.f), ir.Imm32(0.f)));
             return;
         }
         case IR::Opcode::ImageQueryLod:
-            inst.ReplaceUsesWith(ir.Imm32(1));
+            inst.ReplaceUsesWith(
+                ir.CompositeConstruct(ir.Imm32(1.f), ir.Imm32(1.f), ir.Imm32(0.f), ir.Imm32(0.f)));
             return;
         case IR::Opcode::ImageQueryDimensions: {
             IR::Value dims = ir.CompositeConstruct(ir.Imm32(static_cast<u32>(image.width)),  // x
@@ -312,9 +325,14 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
             inst.ReplaceUsesWith(dims);
 
             // Track FMask resource to do specialization.
-            descriptors.Add(FMaskResource{
-                .sharp_idx = SharpLocationFromSource(resource.sharps[0].dwords[0].Inst()),
-            });
+            if (const IR::Inst* sharp0 = resource.sharps[0].dwords[0].TryInst()) {
+                if (const SharpLocation sharp_idx = SharpLocationFromSource(sharp0);
+                    sharp_idx != UNKNOWN_LOCATION) {
+                    descriptors.Add(FMaskResource{
+                        .sharp_idx = sharp_idx,
+                    });
+                }
+            }
             return;
         }
         default:
@@ -713,6 +731,7 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
         case AmdGpu::ImageType::Color2D:
         case AmdGpu::ImageType::Color2DMsaa:
         case AmdGpu::ImageType::Color2DArray:
+        case AmdGpu::ImageType::Color2DMsaaArray:
         case AmdGpu::ImageType::Cube:
             return ir.CompositeConstruct(read(0), read(8));
         case AmdGpu::ImageType::Color3D:
@@ -736,6 +755,7 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
         case AmdGpu::ImageType::Color2D:
         case AmdGpu::ImageType::Color2DMsaa:
         case AmdGpu::ImageType::Color2DArray:
+        case AmdGpu::ImageType::Color2DMsaaArray:
         case AmdGpu::ImageType::Cube:
             // (du/dx, dv/dx), (du/dy, dv/dy)
             addr_reg = addr_reg + 4;
@@ -798,6 +818,10 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
             addr_reg = addr_reg + 3;
             return ir.CompositeConstruct(get_coord(addr_reg - 3, 0), get_coord(addr_reg - 2, 1),
                                          get_coord(addr_reg - 1, 2));
+        case AmdGpu::ImageType::Color2DMsaaArray: // x, y, slice
+            addr_reg = addr_reg + 3;
+            return ir.CompositeConstruct(get_coord(addr_reg - 3, 0), get_coord(addr_reg - 2, 1),
+                                         ir.ConvertFToU(32, get_addr_reg(addr_reg - 1)));
         default:
             UNREACHABLE();
         }
@@ -891,11 +915,26 @@ void PatchImageArgs(IR::Inst& inst, Info& info) {
             }
             return {ir.CompositeConstruct(body->Arg(0), body->Arg(1)), body->Arg(skip_lod ? 3 : 2)};
         }
-        case AmdGpu::ImageType::Color2DArray:     // x, y, slice, [lod]
         case AmdGpu::ImageType::Color2DMsaaArray: // x, y, slice. (sample is passed on different
                                                   // argument)
-        case AmdGpu::ImageType::Cube:             // x, y, face, [lod]
-        case AmdGpu::ImageType::Color3D:          // x, y, z, [lod]
+        {
+            if (inst_info.has_lod) {
+                const auto mipid = body->Arg(3);
+                if (mipid.IsImmediate() && mipid.U32() == 0) {
+                    LOG_WARNING(Render_Recompiler, "Encountered a _mip instruction with MSAA "
+                                                   "image, and mipid is 0, skipping LoD");
+                    inst_info.has_lod.Assign(false);
+                    return {ir.CompositeConstruct(body->Arg(0), body->Arg(1), body->Arg(2)),
+                            ir.Imm32(0u)};
+                }
+                UNREACHABLE_MSG(
+                    "Encountered a _mip instruction with MSAA image, and mipid is non-zero");
+            }
+            return {ir.CompositeConstruct(body->Arg(0), body->Arg(1), body->Arg(2)), body->Arg(3)};
+        }
+        case AmdGpu::ImageType::Color2DArray: // x, y, slice, [lod]
+        case AmdGpu::ImageType::Cube:         // x, y, face, [lod]
+        case AmdGpu::ImageType::Color3D:      // x, y, z, [lod]
             return {ir.CompositeConstruct(body->Arg(0), body->Arg(1), body->Arg(2)), body->Arg(3)};
         default:
             UNREACHABLE_MSG("Unknown image type {}", view_type);
@@ -925,6 +964,7 @@ void PatchImageArgs(IR::Inst& inst, Info& info) {
     } else {
         inst.SetArg(1, coords);
         if (inst.GetOpcode() == IR::Opcode::ImageWrite) {
+            inst.SetFlags(inst_info);
             inst.SetArg(2, lod);
             inst.SetArg(3, ms);
 

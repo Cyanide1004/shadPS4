@@ -3,6 +3,7 @@
 
 #include <unordered_map>
 #include <boost/container/flat_map.hpp>
+#include <optional>
 #include <queue>
 #include <xbyak/xbyak.h>
 #include <xbyak/xbyak_util.h>
@@ -295,7 +296,6 @@ static bool EmitComputeOffsetShiftLeftLogical32(Xbyak::CodeGenerator& c, Xbyak::
     ASSERT(!inst->AreAllArgsImmediates());
     if (inst->Arg(0).IsImmediate()) {
         ABORT_ON_FAILURE(ComputeOffset(c, reg, pass_info, inst->Arg(1)));
-        c.shl(reg, inst->Arg(0).U32());
         c.mov(ecx, reg);
         c.mov(reg, inst->Arg(0).U32());
         c.shl(reg, cl);
@@ -681,63 +681,153 @@ static bool IsReadConstSource(const IR::Value base) {
            inst->GetOpcode() == IR::Opcode::ReadConstBuffer;
 }
 
-void SimplifyReadConstAddressAdd(IR::Inst& inst) {
-    // This handles the following pattern by combining the addition with the offset
-    // s_add_u32    s12, s2, <offset>
-    // s_addc_u32   s13, s3, 0
-    // s_load_dword s16, s[12:13], 0x0
+static IR::Value UnwrapHiCarryAndMask(IR::Value val, bool& had_carry) {
+    while (IR::Inst* inst = val.TryInst()) {
+        if (inst->GetOpcode() == IR::Opcode::BitwiseAnd32) {
+            if (inst->Arg(1).IsImmediate() && (inst->Arg(1).U32() & 0xffffu) == 0xffffu) {
+                val = inst->Arg(0);
+                continue;
+            }
+            if (inst->Arg(0).IsImmediate() && (inst->Arg(0).U32() & 0xffffu) == 0xffffu) {
+                val = inst->Arg(1);
+                continue;
+            }
+            break;
+        }
+        if (inst->GetOpcode() == IR::Opcode::BitFieldUExtract) {
+            if (inst->Arg(1).IsImmediate() && inst->Arg(1).U32() == 0 &&
+                inst->Arg(2).IsImmediate() && inst->Arg(2).U32() >= 16) {
+                val = inst->Arg(0);
+                continue;
+            }
+            break;
+        }
+        if (inst->GetOpcode() == IR::Opcode::IAdd32) {
+            auto is_carry = [](const IR::Value v) {
+                const IR::Inst* sel = v.TryInst();
+                if (!sel || sel->GetOpcode() != IR::Opcode::SelectU32) {
+                    return false;
+                }
+                const IR::Value t = sel->Arg(1);
+                const IR::Value f = sel->Arg(2);
+                return t.IsImmediate() && f.IsImmediate() && t.U32() == 1 && f.U32() == 0;
+            };
+            if (is_carry(inst->Arg(1))) {
+                had_carry = true;
+                val = inst->Arg(0);
+                continue;
+            }
+            if (is_carry(inst->Arg(0))) {
+                had_carry = true;
+                val = inst->Arg(1);
+                continue;
+            }
+            break;
+        }
+        break;
+    }
+    return val;
+}
 
+static std::optional<IR::Value> UnwrapLoAdd(
+    IR::Value val, u32& const_byte_off,
+    boost::container::small_vector_base<IR::Value>& dyn_offsets) {
+    if (IsReadConstSource(val)) {
+        return val;
+    }
+    IR::Inst* inst = val.TryInst();
+    if (!inst || inst->GetOpcode() != IR::Opcode::IAdd32) {
+        return std::nullopt;
+    }
+    const IR::Value lhs = inst->Arg(0);
+    const IR::Value rhs = inst->Arg(1);
+    if (rhs.IsImmediate()) {
+        if (auto base = UnwrapLoAdd(lhs, const_byte_off, dyn_offsets)) {
+            const_byte_off += rhs.U32();
+            return base;
+        }
+        return std::nullopt;
+    }
+    if (lhs.IsImmediate()) {
+        if (auto base = UnwrapLoAdd(rhs, const_byte_off, dyn_offsets)) {
+            const_byte_off += lhs.U32();
+            return base;
+        }
+        return std::nullopt;
+    }
+    if (auto base = UnwrapLoAdd(lhs, const_byte_off, dyn_offsets)) {
+        dyn_offsets.push_back(rhs);
+        return base;
+    }
+    if (auto base = UnwrapLoAdd(rhs, const_byte_off, dyn_offsets)) {
+        dyn_offsets.push_back(lhs);
+        return base;
+    }
+    return std::nullopt;
+}
+
+void SimplifyReadConstAddressAdd(IR::Inst& inst) {
     if (inst.GetOpcode() != IR::Opcode::ReadConst) {
         return;
     }
-    IR::Inst* addr = inst.Arg(0).Inst();
-    IR::Inst* hi = addr->Arg(1).TryInst();
-    IR::Inst* lo = addr->Arg(0).TryInst();
-    if (!hi || !lo) {
+    IR::Inst* addr = inst.Arg(0).TryInst();
+    if (!addr || addr->NumArgs() < 2) {
+        return;
+    }
+    if (!std::ranges::all_of(addr->Uses(), [](const auto& use) {
+            return use.user->GetOpcode() == IR::Opcode::ReadConst && use.operand == 0;
+        })) {
         return;
     }
 
-    if (lo->GetOpcode() != IR::Opcode::IAdd32 || hi->GetOpcode() != IR::Opcode::IAdd32) {
+    u32 const_byte_off = 0;
+    boost::container::small_vector<IR::Value, 4> dyn_offsets;
+    const auto base_lo = UnwrapLoAdd(addr->Arg(0), const_byte_off, dyn_offsets);
+    if (!base_lo) {
         return;
     }
 
-    IR::Value add_offset;
-    IR::Value base;
-    if (base = lo->Arg(0); IsReadConstSource(base)) {
-        add_offset = lo->Arg(1);
-    } else if (base = lo->Arg(1); IsReadConstSource(base)) {
-        add_offset = lo->Arg(0);
-    } else {
+    bool had_carry = false;
+    const IR::Value base_hi = UnwrapHiCarryAndMask(addr->Arg(1), had_carry);
+    if (!IsReadConstSource(base_hi)) {
+        return;
+    }
+    if ((const_byte_off & 3u) != 0) {
+        return;
+    }
+    if (!had_carry && const_byte_off >= 0x80000000u) {
+        return;
+    }
+    if (*base_lo == addr->Arg(0) && base_hi == addr->Arg(1)) {
         return;
     }
 
-    IR::Inst* sel = hi->Arg(1).TryInst();
-    if (!sel || sel->GetOpcode() != IR::Opcode::SelectU32) {
+    addr->SetArg(0, *base_lo);
+    addr->SetArg(1, base_hi);
+    if (const_byte_off == 0 && dyn_offsets.empty()) {
         return;
     }
 
-    IR::Value sel_true = sel->Arg(1);
-    IR::Value sel_false = sel->Arg(2);
-    if (!sel_true.IsImmediate() || !sel_false.IsImmediate() || sel_true.U32() != 1 ||
-        sel_false.U32() != 0) {
-        return;
-    }
-
-    addr->SetArg(0, base);
-    addr->SetArg(1, hi->Arg(0));
+    const u32 dw_const = const_byte_off >> 2u;
     for (auto [user, operand] : addr->Uses()) {
-        ASSERT(user->GetOpcode() == IR::Opcode::ReadConst && operand == 0);
         IR::IREmitter ir{*user->GetParent(), IR::Block::InstructionList::s_iterator_to(*user)};
         IR::U32 offset = IR::U32{user->Arg(1)};
-        IR::U32 dw_add_offset =
-            add_offset.IsImmediate()
-                ? ir.Imm32(add_offset.U32() >> 2u)
-                : IR::U32{ir.ShiftRightLogical(IR::U32{add_offset}, ir.Imm32(2u))};
-        if (offset.IsImmediate() && dw_add_offset.IsImmediate()) {
-            user->SetArg(1, ir.Imm32(offset.U32() + dw_add_offset.U32()));
-        } else {
-            user->SetArg(1, ir.IAdd(offset, dw_add_offset));
+        if (dw_const != 0) {
+            if (offset.IsImmediate()) {
+                offset = ir.Imm32(offset.U32() + dw_const);
+            } else {
+                offset = ir.IAdd(offset, ir.Imm32(dw_const));
+            }
         }
+        if (!dyn_offsets.empty()) {
+            IR::U32 dyn_byte = IR::U32{dyn_offsets[0]};
+            for (size_t i = 1; i < dyn_offsets.size(); ++i) {
+                dyn_byte = ir.IAdd(dyn_byte, IR::U32{dyn_offsets[i]});
+            }
+            const IR::U32 dw_dyn = ir.ShiftRightLogical(dyn_byte, ir.Imm32(2u));
+            offset = ir.IAdd(offset, dw_dyn);
+        }
+        user->SetArg(1, offset);
     }
 }
 
