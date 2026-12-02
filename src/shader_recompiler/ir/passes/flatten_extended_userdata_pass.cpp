@@ -824,13 +824,18 @@ void FlattenExtendedUserdataPass(IR::Program& program) {
             continue;
         }
 
-        IR::Inst* base = inst->Arg(0).Inst();
-        if (auto* inst = base->Arg(0).TryInst();
-            inst && inst->GetOpcode() == IR::Opcode::ReadFirstLane) {
+        IR::Inst* base = inst->Arg(0).TryInst();
+        if (!base || base->NumArgs() < 2) {
+            LOG_WARNING(Render_Recompiler, "ReadConst base is not a composite instruction");
             continue;
         }
-        ASSERT_MSG(IsReadConstSource(base->Arg(0)), "ReadConst base low not from constant memory");
-        ASSERT_MSG(IsReadConstSource(base->Arg(1)), "ReadConst base high not from constant memory");
+        if (!IsReadConstSource(base->Arg(0)) || !IsReadConstSource(base->Arg(1))) {
+            if (auto* lo = base->Arg(0).TryInst();
+                !lo || lo->GetOpcode() != IR::Opcode::ReadFirstLane) {
+                LOG_WARNING(Render_Recompiler, "ReadConst base not from constant memory");
+            }
+            continue;
+        }
 
         IR::Inst* ptr_lo = base->Arg(0).Inst();
         ptr_lo = pass_info.DeduplicateInstruction(ptr_lo);
