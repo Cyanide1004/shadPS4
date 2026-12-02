@@ -27,10 +27,29 @@ static std::pair<Id, Id> BufferAtomicArgs(EmitContext& ctx) {
     return {scope, semantics};
 }
 
+static Id FixImageAtomicCoords(EmitContext& ctx, Id coords, AmdGpu::ImageType image_type) {
+    switch (image_type) {
+    case AmdGpu::ImageType::Color1D: {
+        // Lowered to 2D with height 1
+        const auto x = coords;
+        return ctx.OpCompositeConstruct(ctx.U32[2], x, ctx.u32_zero_value);
+    }
+    case AmdGpu::ImageType::Color1DArray: {
+        // Lowered to 2D array with height 1
+        const auto x = ctx.OpCompositeExtract(ctx.U32[1], coords, 0U);
+        const auto slice = ctx.OpCompositeExtract(ctx.U32[1], coords, 1U);
+        return ctx.OpCompositeConstruct(ctx.U32[3], x, ctx.u32_zero_value, slice);
+    }
+    default:
+        return coords;
+    }
+}
+
 static Id GetImageAtomicPointer(EmitContext& ctx, u32 handle, Id coords, bool is_float) {
     const auto& texture = ctx.images[handle & 0xFFFF];
+    const Id fixed_coords = FixImageAtomicCoords(ctx, coords, texture.view_type);
     const Id spv_pointer_type = is_float ? ctx.image_f32 : ctx.image_u32;
-    return ctx.OpImageTexelPointer(spv_pointer_type, texture.id, coords, ctx.ConstU32(0U));
+    return ctx.OpImageTexelPointer(spv_pointer_type, texture.id, fixed_coords, ctx.ConstU32(0U));
 }
 
 static Id SharedAtomicB32(EmitContext& ctx, Id offset, Id value, AtomicFunc atomic_func,
@@ -101,24 +120,6 @@ Id BufferAtomicU64(EmitContext& ctx, u32 handle, Id address, Id value, AtomicFun
     const Id ptr = ctx.EmitBufferAccess(handle, address, PointerType::U64);
     const auto [scope, semantics]{BufferAtomicArgs(ctx)};
     return (ctx.*atomic_func)(ctx.U64, ptr, scope, semantics, value);
-}
-
-Id FixImageAtomicCoords(EmitContext& ctx, Id coords, AmdGpu::ImageType image_type) {
-    switch (image_type) {
-    case AmdGpu::ImageType::Color1D: {
-        // Lowered to 2D with height 1
-        const auto x = coords;
-        return ctx.OpCompositeConstruct(ctx.U32[2], x, ctx.u32_zero_value);
-    }
-    case AmdGpu::ImageType::Color1DArray: {
-        // Lowered to 2D array with height 1
-        const auto x = ctx.OpCompositeExtract(ctx.U32[1], coords, 0U);
-        const auto slice = ctx.OpCompositeExtract(ctx.U32[1], coords, 1U);
-        return ctx.OpCompositeConstruct(ctx.U32[3], x, ctx.u32_zero_value, slice);
-    }
-    default:
-        return coords;
-    }
 }
 
 Id ImageAtomicB32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value,

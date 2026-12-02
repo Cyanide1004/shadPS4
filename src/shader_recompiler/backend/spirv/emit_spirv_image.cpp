@@ -180,36 +180,32 @@ Id EmitImageSampleDrefImplicitLod(EmitContext& ctx, IR::Inst* inst, u32 handle, 
                                   Id bias, const IR::Value& offset) {
     const auto& texture = ctx.images[handle & 0xFFFF];
     const Id image = ctx.OpLoad(texture.image_type, texture.id);
-    const Id result_type = texture.data_types->Get(1);
     const Id sampler = ctx.OpLoad(ctx.sampler_type, ctx.samplers[handle >> 16]);
     const Id sampled_image = ctx.OpSampledImage(texture.sampled_type, image, sampler);
     const Id fixed_coords = FixImageCoords<true>(ctx, coords, texture.view_type);
     ImageOperands operands;
     operands.Add(spv::ImageOperandsMask::Bias, bias);
     operands.AddOffset(ctx, texture.view_type, offset);
-    const Id sample = ctx.OpImageSampleDrefImplicitLod(result_type, sampled_image, fixed_coords,
+    const Id sample = ctx.OpImageSampleDrefImplicitLod(ctx.F32[1], sampled_image, fixed_coords,
                                                        dref, operands.mask, operands.operands);
-    const Id sample_typed = texture.is_integer ? ctx.OpBitcast(ctx.F32[1], sample) : sample;
-    return ctx.OpCompositeConstruct(ctx.F32[4], sample_typed, ctx.f32_zero_value,
-                                    ctx.f32_zero_value, ctx.f32_zero_value);
+    return ctx.OpCompositeConstruct(ctx.F32[4], sample, ctx.f32_zero_value, ctx.f32_zero_value,
+                                    ctx.f32_zero_value);
 }
 
 Id EmitImageSampleDrefExplicitLod(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id dref,
                                   Id lod, const IR::Value& offset) {
     const auto& texture = ctx.images[handle & 0xFFFF];
     const Id image = ctx.OpLoad(texture.image_type, texture.id);
-    const Id result_type = texture.data_types->Get(1);
     const Id sampler = ctx.OpLoad(ctx.sampler_type, ctx.samplers[handle >> 16]);
     const Id sampled_image = ctx.OpSampledImage(texture.sampled_type, image, sampler);
     const Id fixed_coords = FixImageCoords<true>(ctx, coords, texture.view_type);
     ImageOperands operands;
     operands.Add(spv::ImageOperandsMask::Lod, lod);
     operands.AddOffset(ctx, texture.view_type, offset);
-    const Id sample = ctx.OpImageSampleDrefExplicitLod(result_type, sampled_image, fixed_coords,
+    const Id sample = ctx.OpImageSampleDrefExplicitLod(ctx.F32[1], sampled_image, fixed_coords,
                                                        dref, operands.mask, operands.operands);
-    const Id sample_typed = texture.is_integer ? ctx.OpBitcast(ctx.F32[1], sample) : sample;
-    return ctx.OpCompositeConstruct(ctx.F32[4], sample_typed, ctx.f32_zero_value,
-                                    ctx.f32_zero_value, ctx.f32_zero_value);
+    return ctx.OpCompositeConstruct(ctx.F32[4], sample, ctx.f32_zero_value, ctx.f32_zero_value,
+                                    ctx.f32_zero_value);
 }
 
 Id EmitImageGather(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords,
@@ -248,7 +244,9 @@ Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, u32 handle, Id lod
     const Id image = ctx.OpLoad(texture.image_type, texture.id);
     const Id zero = ctx.u32_zero_value;
     const auto mips{[&] { return has_mips ? ctx.OpImageQueryLevels(ctx.U32[1], image) : zero; }};
-    const bool uses_lod{texture.view_type != AmdGpu::ImageType::Color2DMsaa && !texture.is_storage};
+    const bool is_msaa = texture.view_type == AmdGpu::ImageType::Color2DMsaa ||
+                         texture.view_type == AmdGpu::ImageType::Color2DMsaaArray;
+    const bool uses_lod{!is_msaa && !texture.is_storage};
     const auto query{[&](Id type) {
         return uses_lod ? ctx.OpImageQuerySizeLod(type, image, lod)
                         : ctx.OpImageQuerySize(type, image);
@@ -268,6 +266,7 @@ Id EmitImageQueryDimensions(EmitContext& ctx, IR::Inst* inst, u32 handle, Id lod
     case AmdGpu::ImageType::Color2DMsaa:
         return ctx.OpCompositeConstruct(ctx.U32[4], query(ctx.U32[2]), zero, mips());
     case AmdGpu::ImageType::Color2DArray:
+    case AmdGpu::ImageType::Color2DMsaaArray:
     case AmdGpu::ImageType::Cube:
     case AmdGpu::ImageType::Color3D:
         return ctx.OpCompositeConstruct(ctx.U32[4], query(ctx.U32[3]), mips());
@@ -309,7 +308,8 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id lod
     Id texel;
     if (!texture.is_storage) {
         const Id image = ctx.OpLoad(texture.image_type, texture.id);
-        if (texture.view_type == AmdGpu::ImageType::Color2DMsaa) {
+        if (texture.view_type == AmdGpu::ImageType::Color2DMsaa ||
+            texture.view_type == AmdGpu::ImageType::Color2DMsaaArray) {
             // GCN hardware wraps out-of-range MSAA sample indices
             if (Sirit::ValidId(ms)) {
                 const Id sample_count = ctx.OpImageQuerySamples(ctx.U32[1], image);
@@ -328,20 +328,17 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id lod
         Id image_ptr = texture.id;
         if (ctx.profile.supports_image_load_store_lod) {
             operands.Add(spv::ImageOperandsMask::Lod, lod);
-        } else if (Sirit::ValidId(lod)) {
-#if 1
-            // It's confusing what interactions will cause this code path so leave it as
-            // unreachable until a case is found.
-            // Normally IMAGE_LOAD_MIP should translate -> OpImageFetch
-            UNREACHABLE_MSG("Unsupported ImageRead with Lod");
-#else
+        } else if (texture.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex) {
             LOG_WARNING(Render, "Fallback for ImageRead with LOD");
-            ASSERT(texture.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex);
             const Id single_image_ptr_type =
                 ctx.TypePointer(spv::StorageClass::UniformConstant, texture.image_type);
-            image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{lod});
-#endif
+            const Id mip_idx = Sirit::ValidId(lod) ? lod : ctx.u32_zero_value;
+            image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{mip_idx});
+        } else if (Sirit::ValidId(lod)) {
+            LOG_WARNING(Render_Recompiler,
+                        "ImageRead with LOD on storage image without DynamicIndex fallback");
         }
+        operands.Add(spv::ImageOperandsMask::Sample, ms);
         const Id image = ctx.OpLoad(texture.image_type, image_ptr);
         texel = ctx.OpImageRead(color_type, image, fixed_coords, operands.mask, operands.operands);
     }
@@ -355,16 +352,19 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id 
     const Id color_type = texture.data_types->Get(4);
     const Id fixed_coords = FixImageCoords<false>(ctx, coords, texture.view_type);
     ImageOperands operands;
-    operands.Add(spv::ImageOperandsMask::Sample, ms);
     if (ctx.profile.supports_image_load_store_lod) {
         operands.Add(spv::ImageOperandsMask::Lod, lod);
-    } else if (Sirit::ValidId(lod)) {
+    } else if (texture.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex) {
         LOG_WARNING(Render, "Fallback for ImageWrite with LOD");
-        ASSERT(texture.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex);
         const Id single_image_ptr_type =
             ctx.TypePointer(spv::StorageClass::UniformConstant, texture.image_type);
-        image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{lod});
+        const Id mip_idx = Sirit::ValidId(lod) ? lod : ctx.u32_zero_value;
+        image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{mip_idx});
+    } else if (Sirit::ValidId(lod)) {
+        LOG_WARNING(Render_Recompiler,
+                    "ImageWrite with LOD on storage image without DynamicIndex fallback");
     }
+    operands.Add(spv::ImageOperandsMask::Sample, ms);
     const Id image = ctx.OpLoad(texture.image_type, image_ptr);
     const Id texel = texture.is_integer ? ctx.OpBitcast(color_type, color) : color;
     ctx.OpImageWrite(image, fixed_coords, texel, operands.mask, operands.operands);
