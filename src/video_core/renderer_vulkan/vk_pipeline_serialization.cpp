@@ -12,9 +12,9 @@
 
 namespace Serialization {
 /* You should increment versions below once corresponding serialization scheme is changed. */
-static constexpr u32 ShaderBinaryVersion = 13u;
-static constexpr u32 ShaderMetaVersion = 8u;
-static constexpr u32 PipelineKeyVersion = 5u;
+static constexpr u32 ShaderBinaryVersion = 14u;
+static constexpr u32 ShaderMetaVersion = 9u;
+static constexpr u32 PipelineKeyVersion = 6u;
 } // namespace Serialization
 
 namespace Vulkan {
@@ -128,12 +128,13 @@ bool ComputePipelineKey::Deserialize(Serialization::Archive& ar) {
 }
 
 void ComputePipeline::SerializationSupport::Serialize(Serialization::Archive& ar) const {
-    // Nothing here yet
-    return;
+    Serialization::Writer sdata{ar};
+    sdata.Write(image_num_bindings);
 }
 
 bool ComputePipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
-    // Nothing here yet
+    Serialization::Reader sdata{ar};
+    sdata.Read(image_num_bindings);
     return true;
 }
 
@@ -191,6 +192,7 @@ void GraphicsPipeline::SerializationSupport::Serialize(Serialization::Archive& a
     sdata.Write(multisampling);
     sdata.Write(tcs);
     sdata.Write(tes);
+    sdata.Write(image_num_bindings);
 }
 
 bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive& ar) {
@@ -202,6 +204,7 @@ bool GraphicsPipeline::SerializationSupport::Deserialize(Serialization::Archive&
     sdata.Read(multisampling);
     sdata.Read(tcs);
     sdata.Read(tes);
+    sdata.Read(image_num_bindings);
     return true;
 }
 
@@ -246,17 +249,17 @@ bool PipelineCache::LoadGraphicsPipeline(Serialization::Archive& ar) {
 }
 
 bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) {
-    auto program = std::make_unique<Program>();
+    auto mod_info = std::make_unique<Shader::Info>();
     Shader::StageSpecialization spec{};
-    spec.info = &program->info;
+    spec.info = mod_info.get();
     size_t perm_idx{};
-    if (!LoadShaderMeta(ar, program->info, spec, perm_idx)) {
+    if (!LoadShaderMeta(ar, *mod_info, spec, perm_idx)) {
         return false;
     }
 
     std::vector<u32> spv{};
     Storage::DataBase::Instance().Load(Storage::BlobType::ShaderBinary,
-                                       fmt::format("{:#018x}_{}", program->info.pgm_hash, perm_idx),
+                                       fmt::format("{:#018x}_{}", mod_info->pgm_hash, perm_idx),
                                        spv);
     if (spv.empty()) {
         return false;
@@ -266,11 +269,16 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
     // at the exact position rather than append
 
     vk::ShaderModule module{};
+    const Shader::Info* info_ptr = nullptr;
+    const u64 pgm_hash = mod_info->pgm_hash;
+    const auto hw_stage = mod_info->hw_stage;
 
-    auto [it_pgm, new_program] = program_cache.try_emplace(program->info.pgm_hash);
+    auto [it_pgm, new_program] = program_cache.try_emplace(pgm_hash);
     if (new_program) {
         module = CompileSPV(spv, instance.GetDevice());
-        it_pgm.value() = std::move(program);
+        it_pgm.value() = std::make_unique<Program>();
+        info_ptr = mod_info.get();
+        it_pgm.value()->InsertPermut(module, std::move(spec), std::move(mod_info), perm_idx);
     } else {
         const auto& it = std::ranges::find(it_pgm.value()->modules, spec, &Program::Module::spec);
         if (it != it_pgm.value()->modules.end()) {
@@ -282,17 +290,19 @@ bool PipelineCache::LoadPipelineStage(Serialization::Archive& ar, size_t stage) 
                 LOG_WARNING(Render_Vulkan,
                             "Cached permutation {} of {}_{:x} conflicts with index {}, skipping "
                             "preload",
-                            perm_idx, program->info.hw_stage, program->info.pgm_hash, idx);
+                            perm_idx, hw_stage, pgm_hash, idx);
                 return false;
             }
             module = it->module;
+            info_ptr = it->info.get();
         } else {
             module = CompileSPV(spv, instance.GetDevice());
+            info_ptr = mod_info.get();
+            it_pgm.value()->InsertPermut(module, std::move(spec), std::move(mod_info), perm_idx);
         }
     }
-    it_pgm.value()->InsertPermut(module, std::move(spec), perm_idx);
 
-    infos[stage] = &it_pgm.value()->info;
+    infos[stage] = info_ptr;
     modules[stage] = module;
     if (auto& fetch = it_pgm.value()->modules[perm_idx].spec.fetch_shader_data; !fetch.Empty()) {
         fetch_shader = &fetch;

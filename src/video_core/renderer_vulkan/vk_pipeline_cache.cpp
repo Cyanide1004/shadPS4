@@ -32,11 +32,11 @@ using Shader::SwStage;
 constexpr static auto SpirvVersion1_6 = 0x00010600U;
 
 constexpr static std::array DescriptorHeapSizes = {
-    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 512},
-    vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 8192},
-    vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, 8192},
-    vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 1024},
-    vk::DescriptorPoolSize{vk::DescriptorType::eSampler, 1024},
+    vk::DescriptorPoolSize{vk::DescriptorType::eUniformBuffer, 2048},
+    vk::DescriptorPoolSize{vk::DescriptorType::eStorageBuffer, 16384},
+    vk::DescriptorPoolSize{vk::DescriptorType::eSampledImage, 32768},
+    vk::DescriptorPoolSize{vk::DescriptorType::eStorageImage, 16384},
+    vk::DescriptorPoolSize{vk::DescriptorType::eSampler, 4096},
 };
 
 static u32 MapOutputs(std::span<Shader::OutputMap, 3> outputs, const AmdGpu::VsOutputControl& ctl) {
@@ -368,6 +368,10 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .support_fp64_signed_zero_inf_nan_preserve =
             bool(vk12_props.shaderSignedZeroInfNanPreserveFloat64),
         .supports_image_load_store_lod = instance_.IsImageLoadStoreLodSupported(),
+        .supports_storage_image_array_dynamic_indexing =
+            instance_.IsStorageImageArrayDynamicIndexingSupported(),
+        .supports_storage_image_array_non_uniform_indexing =
+            instance_.IsStorageImageArrayNonUniformIndexingSupported(),
         .supports_native_cube_calc = instance_.IsAmdGcnShaderSupported(),
         .supports_trinary_minmax = instance_.IsAmdShaderTrinaryMinMaxSupported(),
         .supports_buffer_fp32_atomic_min_max =
@@ -744,52 +748,72 @@ PipelineCache::Result PipelineCache::GetProgram(HwStage hw_stage, SwStage sw_sta
     auto runtime_info = BuildRuntimeInfo(hw_stage, sw_stage);
     auto [it_pgm, new_program] = program_cache.try_emplace(params.hash);
     if (new_program) {
-        it_pgm.value() = std::make_unique<Program>(hw_stage, sw_stage, params);
+        it_pgm.value() = std::make_unique<Program>(params.code);
         auto& program = it_pgm.value();
+        auto mod_info = std::make_unique<Shader::Info>(hw_stage, sw_stage, params);
         auto start = binding;
-        const auto module = CompileModule(program->info, runtime_info, params.code, 0, binding);
-        auto spec = Shader::StageSpecialization(program->info, runtime_info, profile, start);
+        const auto module = CompileModule(*mod_info, runtime_info, params.code, 0, binding);
+        auto spec = Shader::StageSpecialization(*mod_info, runtime_info, profile, start);
         const auto perm_hash = HashCombine(params.hash, 0);
 
-        RegisterShaderMeta(program->info, spec.fetch_shader_data, spec, perm_hash, 0);
-        program->AddPermut(module, std::move(spec));
+        RegisterShaderMeta(*mod_info, spec.fetch_shader_data, spec, perm_hash, 0);
+        const Shader::Info* info_ptr = mod_info.get();
+        program->AddPermut(module, std::move(spec), std::move(mod_info));
         if (auto& fetch = program->modules[0].spec.fetch_shader_data; !fetch.Empty()) {
             fetch_shader = &fetch;
         }
-        return std::make_tuple(&program->info, module, perm_hash);
+        return std::make_tuple(info_ptr, module, perm_hash);
     }
 
     auto& program = it_pgm.value();
-    auto& info = program->info;
-    info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
-    info.user_data = params.user_data;
-    info.RefreshFlatBuf();
-    auto spec = Shader::StageSpecialization(info, runtime_info, profile, binding);
+    const auto base_it =
+        std::ranges::find_if(program->modules, [](const auto& m) { return m.info != nullptr; });
+    ASSERT(base_it != program->modules.end());
+    auto& base_info = *base_it->info;
+    base_info.pgm_base = params.Base(); // Needs to be actualized for inline cbuffer address fixup
+    base_info.user_data = params.user_data;
+    base_info.RefreshFlatBuf();
+    auto spec = Shader::StageSpecialization(base_info, runtime_info, profile, binding);
 
     size_t perm_idx = program->modules.size();
     u64 perm_hash = HashCombine(params.hash, perm_idx);
 
     vk::ShaderModule module{};
+    const Shader::Info* info_ptr = nullptr;
 
     const auto it = std::ranges::find(program->modules, spec, &Program::Module::spec);
     if (it == program->modules.end()) {
-        auto new_info = Shader::Info(hw_stage, sw_stage, params);
+        auto new_info = std::make_unique<Shader::Info>(hw_stage, sw_stage, params);
         const std::span<const u32> code =
             program->code.empty() ? params.code : std::span<const u32>{program->code};
-        module = CompileModule(new_info, runtime_info, code, perm_idx, binding);
+        auto start = binding;
+        module = CompileModule(*new_info, runtime_info, code, perm_idx, binding);
+        auto new_spec = Shader::StageSpecialization(*new_info, runtime_info, profile, start);
 
-        RegisterShaderMeta(info, spec.fetch_shader_data, spec, perm_hash, perm_idx);
-        program->AddPermut(module, std::move(spec));
+        RegisterShaderMeta(*new_info, new_spec.fetch_shader_data, new_spec, perm_hash, perm_idx);
+        info_ptr = new_info.get();
+        program->AddPermut(module, std::move(new_spec), std::move(new_info));
     } else {
-        info.AddBindings(binding);
+        auto* mod_info = it->info.get();
+        if (mod_info != &base_info) {
+            mod_info->pgm_base = params.Base();
+            mod_info->user_data = params.user_data;
+            mod_info->RefreshFlatBuf();
+        }
+        binding.buffer += static_cast<u32>(mod_info->buffers.size());
+        binding.unified += static_cast<u32>(mod_info->buffers.size() + mod_info->samplers.size());
+        for (const auto& img_spec : it->spec.images) {
+            binding.unified += img_spec.num_bindings;
+        }
         module = it->module;
+        info_ptr = mod_info;
         perm_idx = std::distance(program->modules.begin(), it);
         perm_hash = HashCombine(params.hash, perm_idx);
     }
     if (auto& fetch = program->modules[perm_idx].spec.fetch_shader_data; !fetch.Empty()) {
         fetch_shader = &fetch;
     }
-    return std::make_tuple(&program->info, module, perm_hash);
+    return std::make_tuple(info_ptr, module, perm_hash);
 }
 
 std::optional<vk::ShaderModule> PipelineCache::ReplaceShader(vk::ShaderModule module,

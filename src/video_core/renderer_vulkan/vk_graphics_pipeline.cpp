@@ -42,7 +42,7 @@ GraphicsPipeline::GraphicsPipeline(
 
     const vk::Device device = instance.GetDevice();
     std::ranges::copy(infos, stages.begin());
-    BuildDescSetLayout(preloading);
+    BuildDescSetLayout(sdata, preloading);
     const auto debug_str = GetDebugString();
 
     const vk::PushConstantRange push_constants = {
@@ -480,9 +480,10 @@ template void GraphicsPipeline::GetVertexInputs(
     VertexInputs<vk::VertexInputBindingDivisorDescriptionEXT>& divisors,
     VertexInputs<AmdGpu::Buffer>& guest_buffers, u32 step_rate_0, u32 step_rate_1) const;
 
-void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
+void GraphicsPipeline::BuildDescSetLayout(SerializationSupport& sdata, bool preloading) {
     boost::container::small_vector<vk::DescriptorSetLayoutBinding, 32> bindings;
     u32 binding{};
+    u32 image_idx{};
 
     for (const auto* stage : stages) {
         if (!stage) {
@@ -501,7 +502,16 @@ void GraphicsPipeline::BuildDescSetLayout(bool preloading) {
             });
         }
         for (const auto& image : stage->images) {
-            const u32 num_bindings = image.NumBindings(*stage);
+            u32 num_bindings = 1;
+            if (preloading) {
+                if (image_idx < sdata.image_num_bindings.size()) {
+                    num_bindings = sdata.image_num_bindings[image_idx];
+                }
+            } else {
+                num_bindings = image.NumBindings(*stage);
+                sdata.image_num_bindings.push_back(num_bindings);
+            }
+            ++image_idx;
             bindings.push_back({
                 .binding = binding,
                 .descriptorType = image.is_written ? vk::DescriptorType::eStorageImage

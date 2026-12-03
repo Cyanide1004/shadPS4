@@ -46,8 +46,18 @@ ComputePipeline::ComputePipeline(const Instance& instance, Scheduler& scheduler,
             .stageFlags = vk::ShaderStageFlagBits::eCompute,
         });
     }
+    u32 image_idx{};
     for (const auto& image : info->images) {
-        const u32 num_bindings = image.NumBindings(*info);
+        u32 num_bindings = 1;
+        if (preloading) {
+            if (image_idx < sdata.image_num_bindings.size()) {
+                num_bindings = sdata.image_num_bindings[image_idx];
+            }
+        } else {
+            num_bindings = image.NumBindings(*info);
+            sdata.image_num_bindings.push_back(num_bindings);
+        }
+        ++image_idx;
         bindings.push_back({
             .binding = binding,
             .descriptorType = image.is_written ? vk::DescriptorType::eStorageImage
