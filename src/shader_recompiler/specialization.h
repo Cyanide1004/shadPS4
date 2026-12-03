@@ -54,7 +54,7 @@ struct ImageSpecialization {
     AmdGpu::CompMapping dst_sel{};
     AmdGpu::NumberConversion num_conversion{};
     // FIXME any pipeline cache changes needed?
-    u32 num_bindings = 0;
+    u32 num_bindings = 1;
 
     bool operator==(const ImageSpecialization&) const = default;
 };
@@ -80,7 +80,8 @@ struct SamplerSpecialization {
  * after the first compilation of a module.
  */
 struct StageSpecialization {
-    static constexpr size_t MaxStageResources = 128;
+    static constexpr size_t MaxStageResources = 512;
+    static_assert(MaxStageResources >= NUM_BUFFERS + NUM_IMAGES + NUM_FMASKS);
 
     const Info* info{};
     RuntimeInfo runtime_info{};
@@ -215,6 +216,11 @@ struct StageSpecialization {
             return false;
         }
 
+        if (buffers.size() != other.buffers.size() || images.size() != other.images.size() ||
+            samplers.size() != other.samplers.size()) {
+            return false;
+        }
+
         // For VS which only generates geometry and doesn't have any inputs, its start
         // bindings still may change as they depend on previously processed FS. The check below
         // handles this case and prevents generation of redundant permutations. This is also safe
@@ -234,6 +240,9 @@ struct StageSpecialization {
             }
         }
         for (u32 i = 0; i < images.size(); i++) {
+            if (images[i].num_bindings != other.images[i].num_bindings) {
+                return false;
+            }
             if (other.bitset[binding++] && images[i] != other.images[i]) {
                 return false;
             }

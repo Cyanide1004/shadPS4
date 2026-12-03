@@ -12,7 +12,7 @@
 namespace Shader {
 
 static constexpr u32 NUM_USER_DATA_REGS = 16;
-static constexpr u32 NUM_IMAGES = 64;
+static constexpr u32 NUM_IMAGES = 256;
 static constexpr u32 NUM_BUFFERS = 56;
 static constexpr u32 NUM_SAMPLERS = 16;
 static constexpr u32 NUM_FMASKS = 8;
@@ -133,7 +133,7 @@ struct ImageResource {
     bool is_array{};
     bool is_written{};
     bool is_r128{};
-    u8 constant_mip_index{};
+    u32 constant_mip_index{};
     MipStorageFallbackMode mip_fallback_mode{};
     SharpFetchPostOp post_op{};
     u32 post_op_dw1_mask{};

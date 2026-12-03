@@ -188,6 +188,10 @@ struct Info : InfoPersistent {
 
     void RefreshFlatBuf() {
         flattened_ud_buf.resize(srt_info.flattened_bufsize_dw);
+        if (flattened_ud_buf.size() > NUM_USER_DATA_REGS) {
+            std::memset(flattened_ud_buf.data() + NUM_USER_DATA_REGS, 0,
+                        (flattened_ud_buf.size() - NUM_USER_DATA_REGS) * sizeof(u32));
+        }
         ASSERT(user_data.size() <= NUM_USER_DATA_REGS);
         std::memcpy(flattened_ud_buf.data(), user_data.data(), user_data.size_bytes());
         if (srt_info.walker_func) {
