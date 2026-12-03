@@ -300,8 +300,8 @@ Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id
     return texture.is_integer ? ctx.OpBitcast(ctx.F32[4], sample) : sample;
 }
 
-static Id ResolveDynamicMipImagePtr(EmitContext& ctx,
-                                    const EmitContext::TextureDefinition& texture, Id lod) {
+static Id ResolveDynamicMipImagePtr(EmitContext& ctx, const EmitContext::TextureDefinition& texture,
+                                    Id lod) {
     const Id single_image_ptr_type =
         ctx.TypePointer(spv::StorageClass::UniformConstant, texture.image_type);
     Id mip_idx = Sirit::ValidId(lod) ? lod : ctx.u32_zero_value;
