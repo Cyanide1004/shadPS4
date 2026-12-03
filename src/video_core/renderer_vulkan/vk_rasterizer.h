@@ -122,9 +122,8 @@ private:
 
     void BindBuffers(const Shader::Info& stage, Shader::Backend::Bindings& binding,
                      Shader::PushData& push_data);
-    void PrepareTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding,
-                         u32& num_images);
-    void BindTextures(u32 num_images);
+    void PrepareTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding);
+    void BindTextures();
     bool BindResources(const Pipeline* pipeline);
 
     void BindVertexBuffers(const GraphicsPipeline* pipeline);
@@ -162,7 +161,7 @@ private:
         VideoCore::ImageId image_id;
         VideoCore::TextureCache::ImageDesc desc;
     };
-    std::array<ImageBinding, Shader::NUM_IMAGES> image_bindings;
+    std::vector<ImageBinding> image_bindings;
 
     struct StageImageWrites {
         u32 first_image_binding;
@@ -174,8 +173,9 @@ private:
     std::array<ImageBinding, AmdGpu::NUM_COLOR_BUFFERS> cb_descs;
     ImageBinding db_desc;
 
-    boost::container::static_vector<vk::DescriptorImageInfo, Shader::NUM_IMAGES> image_infos;
-    boost::container::static_vector<vk::DescriptorBufferInfo, Shader::NUM_BUFFERS> buffer_infos;
+    std::vector<vk::DescriptorImageInfo> sampler_infos;
+    std::vector<vk::DescriptorImageInfo> image_infos;
+    std::vector<vk::DescriptorBufferInfo> buffer_infos;
 
     struct BoundBuffer {
         const VideoCore::Buffer* buffer;

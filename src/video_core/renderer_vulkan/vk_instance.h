@@ -203,6 +203,16 @@ public:
         return image_load_store_lod;
     }
 
+    /// Returns true if storage image arrays can be indexed dynamically.
+    bool IsStorageImageArrayDynamicIndexingSupported() const {
+        return features.shaderStorageImageArrayDynamicIndexing;
+    }
+
+    /// Returns true if storage image arrays support non-uniform indexing.
+    bool IsStorageImageArrayNonUniformIndexingSupported() const {
+        return vk12_features.shaderStorageImageArrayNonUniformIndexing;
+    }
+
     /// Returns true when VK_AMD_gcn_shader is supported.
     bool IsAmdGcnShaderSupported() const {
         return amd_gcn_shader;
@@ -480,6 +490,9 @@ public:
     /// Determines if a format is supported for a set of feature flags.
     [[nodiscard]] bool IsFormatSupported(vk::Format format, vk::FormatFeatureFlags2 flags) const;
 
+    /// Logs VK_EXT_device_fault diagnostics after VK_ERROR_DEVICE_LOST if supported.
+    void LogDeviceFault() const;
+
 private:
     /// Creates the logical device opportunistically enabling extensions
     bool CreateDevice();
@@ -553,6 +566,7 @@ private:
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool shader_clock{};
+    bool device_fault{};
     bool supports_memory_budget{};
     bool supports_block_texel_view{};
     u64 total_memory_budget{};

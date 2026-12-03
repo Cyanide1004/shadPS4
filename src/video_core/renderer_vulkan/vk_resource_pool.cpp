@@ -167,6 +167,11 @@ vk::DescriptorSet DescriptorHeap::Commit(vk::DescriptorSetLayout set_layout) {
     // Attempt to allocate again with fresh pool.
     alloc_info.descriptorPool = curr_pool;
     result = device.allocateDescriptorSets(&alloc_info, desc_sets.data());
+    if (result == vk::Result::eErrorOutOfPoolMemory || result == vk::Result::eErrorFragmentedPool) {
+        desc_sets.resize(1);
+        alloc_info.descriptorSetCount = 1;
+        result = device.allocateDescriptorSets(&alloc_info, desc_sets.data());
+    }
     ASSERT_MSG(result == vk::Result::eSuccess,
                "Unexpected error during descriptor set allocation {}", vk::to_string(result));
 

@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <limits>
 #include "common/debug.h"
 #include "core/debug_state.h"
 #include "core/emulator_settings.h"
@@ -437,11 +439,27 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     set_write_index = 0;
     set_writes.clear();
     buffer_infos.clear();
+    sampler_infos.clear();
     image_infos.clear();
+    image_bindings.clear();
     stage_image_writes.clear();
 
     bool uses_dma = false;
-    u32 num_images = 0;
+
+    u32 total_set_writes = 0;
+    u32 total_buffers = 0;
+    u32 total_samplers = 0;
+    for (const auto* stage : pipeline->GetStages()) {
+        if (!stage) {
+            continue;
+        }
+        total_set_writes += stage->buffers.size() + stage->images.size() + stage->samplers.size();
+        total_buffers += stage->buffers.size();
+        total_samplers += stage->samplers.size();
+    }
+    set_writes.resize(total_set_writes);
+    buffer_infos.reserve(total_buffers);
+    sampler_infos.reserve(total_samplers);
 
     // Bind resource buffers and textures.
     Shader::Backend::Bindings binding{};
@@ -450,13 +468,11 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
         if (!stage) {
             continue;
         }
-        set_writes.resize(set_writes.size() + stage->buffers.size() + stage->images.size() +
-                          stage->samplers.size());
         BindBuffers(*stage, binding, push_data);
-        PrepareTextures(*stage, binding, num_images);
+        PrepareTextures(*stage, binding);
         uses_dma |= stage->uses_dma;
     }
-    BindTextures(num_images);
+    BindTextures();
 
     if (uses_dma) {
         buffer_cache.SynchronizeDmaBuffers();
@@ -844,8 +860,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
             }
         } else {
             const auto vsharp = desc.GetSharp(stage);
-            const u64 size =
+            const u64 raw_size =
                 vsharp.base_address != 0 ? MappedSize(vsharp.base_address, vsharp.GetSize()) : 0;
+            const u32 size =
+                static_cast<u32>(std::min<u64>(raw_size, std::numeric_limits<u32>::max()));
             if (size == 0) {
                 buffer_infos.emplace_back(VK_NULL_HANDLE, 0, VK_WHOLE_SIZE);
             } else {
@@ -890,10 +908,9 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, Shader::Backend::Binding
     }
 }
 
-void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding,
-                                 u32& num_images) {
+void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bindings& binding) {
     auto& stage_writes = stage_image_writes.emplace_back(StageImageWrites{
-        .first_image_binding = num_images,
+        .first_image_binding = static_cast<u32>(image_bindings.size()),
         .first_set_write = set_write_index,
         .num_set_writes = static_cast<u32>(stage.images.size()),
     });
@@ -917,10 +934,9 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
         const auto data_fmt = tsharp.GetDataFmt();
         const auto num_fmt = tsharp.GetNumberFmt();
         const u32 num_bindings = image_desc.NumBindings(stage);
-        ASSERT(num_images + num_bindings <= image_bindings.size());
         const auto write_null_descriptor = [&] {
             for (u32 i = 0; i < num_bindings; i++) {
-                image_bindings[num_images++].image_id = {};
+                image_bindings.emplace_back().image_id = {};
             }
             write_image_descriptor(image_idx, num_bindings, image_desc.is_written);
         };
@@ -942,16 +958,21 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
 
         const Shader::MipStorageFallbackMode mip_fallback_mode = image_desc.mip_fallback_mode;
 
-        for (auto i = 0; i < num_bindings; i++) {
-            auto& [image_id, desc] = image_bindings[num_images++];
+        for (u32 i = 0; i < num_bindings; i++) {
+            auto& [image_id, desc] = image_bindings.emplace_back();
             std::construct_at(&desc, tsharp, image_desc);
 
             if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
                 ASSERT(num_bindings == 1);
-                desc.view_info.range.base.level += image_desc.constant_mip_index;
+                const u64 level =
+                    static_cast<u64>(desc.view_info.range.base.level) + image_desc.constant_mip_index;
+                desc.view_info.range.base.level =
+                    static_cast<u16>(std::min<u64>(level, std::numeric_limits<u16>::max()));
                 desc.view_info.range.extent.levels = 1;
             } else if (mip_fallback_mode == Shader::MipStorageFallbackMode::DynamicIndex) {
-                desc.view_info.range.base.level += i;
+                const u32 level = static_cast<u32>(desc.view_info.range.base.level) + i;
+                desc.view_info.range.base.level =
+                    static_cast<u16>(std::min<u32>(level, std::numeric_limits<u16>::max()));
                 desc.view_info.range.extent.levels = 1;
             }
 
@@ -965,6 +986,15 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
             }
             if (desc.IsSubrectTexture(image->info)) {
                 continue;
+            }
+            if (image->info.resources.levels > 0) {
+                const u16 max_level = image->info.resources.levels - 1;
+                desc.view_info.range.base.level =
+                    std::min(desc.view_info.range.base.level, max_level);
+                const u16 remaining_levels =
+                    image->info.resources.levels - desc.view_info.range.base.level;
+                desc.view_info.range.extent.levels =
+                    std::clamp<u16>(desc.view_info.range.extent.levels, 1, remaining_levels);
             }
             image->binding.force_general |= image_desc.is_written;
             image->binding.is_bound = 1u;
@@ -989,19 +1019,21 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
         }
         const auto vk_sampler =
             texture_cache.GetSampler(ssharp, liverpool->regs.ta_bc_base, sampler.is_depth);
-        image_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
+        sampler_infos.emplace_back(vk_sampler, VK_NULL_HANDLE, vk::ImageLayout::eGeneral);
         auto& set_write = set_writes[set_write_index++];
         set_write.dstSet = VK_NULL_HANDLE;
         set_write.dstBinding = binding.unified++;
         set_write.dstArrayElement = 0;
         set_write.descriptorCount = 1;
         set_write.descriptorType = vk::DescriptorType::eSampler;
-        set_write.pImageInfo = &image_infos.back();
+        set_write.pImageInfo = &sampler_infos.back();
     }
 }
 
-void Rasterizer::BindTextures(u32 num_images) {
-    const u32 first_image_info = image_infos.size();
+void Rasterizer::BindTextures() {
+    const u32 num_images = static_cast<u32>(image_bindings.size());
+    const u32 first_image_info = static_cast<u32>(image_infos.size());
+    image_infos.reserve(first_image_info + num_images);
 
     for (u32 i = 0; i < num_images; ++i) {
         auto& [image_id, desc] = image_bindings[i];

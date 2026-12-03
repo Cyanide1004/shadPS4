@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <vector>
 #include <boost/container/static_vector.hpp>
 #include <fmt/format.h>
 #include <fmt/ranges.h>
@@ -220,7 +222,8 @@ bool Instance::CreateDevice() {
         vk::PhysicalDevicePrimitiveTopologyListRestartFeaturesEXT,
         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
-        vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR>();
+        vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
+        vk::PhysicalDeviceFaultFeaturesEXT>();
     features = feature_chain.get().features;
 
     const vk::StructureChain properties_chain = physical_device.getProperties2<
@@ -238,7 +241,7 @@ bool Instance::CreateDevice() {
         return false;
     }
 
-    boost::container::static_vector<const char*, 32> enabled_extensions;
+    boost::container::static_vector<const char*, 64> enabled_extensions;
     const auto add_extension = [&](std::string_view extension) -> bool {
         const auto result =
             std::find_if(available_extensions.begin(), available_extensions.end(),
@@ -366,6 +369,14 @@ bool Instance::CreateDevice() {
         LOG_INFO(Render_Vulkan, "- shaderSubgroupClock: {}",
                  shader_clock_features.shaderSubgroupClock);
     }
+    const auto fault_features = feature_chain.get<vk::PhysicalDeviceFaultFeaturesEXT>();
+    if (add_extension(VK_EXT_DEVICE_FAULT_EXTENSION_NAME)) {
+        if (fault_features.deviceFault) {
+            device_fault = true;
+        } else {
+            enabled_extensions.pop_back();
+        }
+    }
     const bool calibrated_timestamps =
         TRACY_GPU_ENABLED ? add_extension(VK_EXT_CALIBRATED_TIMESTAMPS_EXTENSION_NAME) : false;
 
@@ -433,6 +444,8 @@ bool Instance::CreateDevice() {
                 .shaderImageGatherExtended = features.shaderImageGatherExtended,
                 .shaderStorageImageExtendedFormats = features.shaderStorageImageExtendedFormats,
                 .shaderStorageImageMultisample = features.shaderStorageImageMultisample,
+                .shaderStorageImageArrayDynamicIndexing =
+                    features.shaderStorageImageArrayDynamicIndexing,
                 .shaderClipDistance = features.shaderClipDistance,
                 .shaderFloat64 = features.shaderFloat64,
                 .shaderInt64 = features.shaderInt64,
@@ -453,6 +466,8 @@ bool Instance::CreateDevice() {
             .shaderSharedInt64Atomics = vk12_features.shaderSharedInt64Atomics,
             .shaderFloat16 = vk12_features.shaderFloat16,
             .shaderInt8 = vk12_features.shaderInt8,
+            .shaderStorageImageArrayNonUniformIndexing =
+                vk12_features.shaderStorageImageArrayNonUniformIndexing,
             .scalarBlockLayout = vk12_features.scalarBlockLayout,
             .uniformBufferStandardLayout = vk12_features.uniformBufferStandardLayout,
             .separateDepthStencilLayouts = vk12_features.separateDepthStencilLayouts,
@@ -548,6 +563,10 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceShaderClockFeaturesKHR{
             .shaderSubgroupClock = shader_clock_features.shaderSubgroupClock,
         },
+        vk::PhysicalDeviceFaultFeaturesEXT{
+            .deviceFault = fault_features.deviceFault,
+            .deviceFaultVendorBinary = false,
+        },
     };
 
     if (!custom_border_color) {
@@ -601,6 +620,9 @@ bool Instance::CreateDevice() {
     }
     if (!shader_clock) {
         device_chain.unlink<vk::PhysicalDeviceShaderClockFeaturesKHR>();
+    }
+    if (!device_fault) {
+        device_chain.unlink<vk::PhysicalDeviceFaultFeaturesEXT>();
     }
 
     auto [device_result, dev] = physical_device.createDeviceUnique(device_chain.get());
@@ -856,6 +878,50 @@ vk::Format Instance::GetSupportedFormat(const vk::Format format,
         }
     }
     return format;
+}
+
+void Instance::LogDeviceFault() const {
+    if (!device_fault || !device) {
+        return;
+    }
+    vk::DeviceFaultCountsEXT counts{};
+    const auto count_result = device->getDeviceFaultInfoEXT(&counts, nullptr);
+    if (count_result != vk::Result::eSuccess) {
+        LOG_ERROR(Render_Vulkan, "Failed to query device fault counts: {}",
+                  vk::to_string(count_result));
+        return;
+    }
+    std::vector<vk::DeviceFaultAddressInfoEXT> address_infos(counts.addressInfoCount);
+    std::vector<vk::DeviceFaultVendorInfoEXT> vendor_infos(counts.vendorInfoCount);
+    counts.vendorBinarySize = 0;
+    vk::DeviceFaultInfoEXT fault_info = {
+        .pAddressInfos = address_infos.empty() ? nullptr : address_infos.data(),
+        .pVendorInfos = vendor_infos.empty() ? nullptr : vendor_infos.data(),
+        .pVendorBinaryData = nullptr,
+    };
+    const auto info_result = device->getDeviceFaultInfoEXT(&counts, &fault_info);
+    if (info_result != vk::Result::eSuccess && info_result != vk::Result::eIncomplete) {
+        LOG_ERROR(Render_Vulkan, "Failed to query device fault info: {}",
+                  vk::to_string(info_result));
+        return;
+    }
+    const auto extract_desc = [](const auto& buf) {
+        const auto it = std::ranges::find(buf, '\0');
+        return std::string_view{buf.data(), static_cast<size_t>(it - buf.begin())};
+    };
+    LOG_CRITICAL(Render_Vulkan, "VK_EXT_device_fault: {}", extract_desc(fault_info.description));
+    for (u32 i = 0; i < counts.addressInfoCount && i < address_infos.size(); ++i) {
+        const auto& addr = address_infos[i];
+        LOG_CRITICAL(Render_Vulkan, "  Fault address[{}]: type={}, address={:#x}, precision={:#x}",
+                     i, vk::to_string(addr.addressType), addr.reportedAddress,
+                     addr.addressPrecision);
+    }
+    for (u32 i = 0; i < counts.vendorInfoCount && i < vendor_infos.size(); ++i) {
+        const auto& vendor = vendor_infos[i];
+        LOG_CRITICAL(Render_Vulkan, "  Fault vendor[{}]: code={:#x}, data={:#x}, description={}",
+                     i, vendor.vendorFaultCode, vendor.vendorFaultData,
+                     extract_desc(vendor.description));
+    }
 }
 
 } // namespace Vulkan
