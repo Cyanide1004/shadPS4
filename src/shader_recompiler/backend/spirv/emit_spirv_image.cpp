@@ -300,6 +300,23 @@ Id EmitImageGradient(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id
     return texture.is_integer ? ctx.OpBitcast(ctx.F32[4], sample) : sample;
 }
 
+static Id ResolveDynamicMipImagePtr(EmitContext& ctx,
+                                    const EmitContext::TextureDefinition& texture, Id lod) {
+    const Id single_image_ptr_type =
+        ctx.TypePointer(spv::StorageClass::UniformConstant, texture.image_type);
+    Id mip_idx = Sirit::ValidId(lod) ? lod : ctx.u32_zero_value;
+    const u32 max_idx = texture.num_bindings > 0 ? texture.num_bindings - 1 : 0;
+    mip_idx = ctx.OpUMin(ctx.U32[1], mip_idx, ctx.ConstU32(max_idx));
+    if (ctx.profile.supports_storage_image_array_non_uniform_indexing) {
+        ctx.Decorate(mip_idx, spv::Decoration::NonUniform);
+    }
+    const Id image_ptr = ctx.OpAccessChain(single_image_ptr_type, texture.id, std::array{mip_idx});
+    if (ctx.profile.supports_storage_image_array_non_uniform_indexing) {
+        ctx.Decorate(image_ptr, spv::Decoration::NonUniform);
+    }
+    return image_ptr;
+}
+
 Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id lod, Id ms) {
     const auto& texture = ctx.images[handle & 0xFFFF];
     const Id color_type = texture.data_types->Get(4);
@@ -330,10 +347,7 @@ Id EmitImageRead(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id lod
             operands.Add(spv::ImageOperandsMask::Lod, lod);
         } else if (texture.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex) {
             LOG_WARNING(Render, "Fallback for ImageRead with LOD");
-            const Id single_image_ptr_type =
-                ctx.TypePointer(spv::StorageClass::UniformConstant, texture.image_type);
-            const Id mip_idx = Sirit::ValidId(lod) ? lod : ctx.u32_zero_value;
-            image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{mip_idx});
+            image_ptr = ResolveDynamicMipImagePtr(ctx, texture, lod);
         } else if (Sirit::ValidId(lod)) {
             LOG_WARNING(Render_Recompiler,
                         "ImageRead with LOD on storage image without DynamicIndex fallback");
@@ -356,10 +370,7 @@ void EmitImageWrite(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id 
         operands.Add(spv::ImageOperandsMask::Lod, lod);
     } else if (texture.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex) {
         LOG_WARNING(Render, "Fallback for ImageWrite with LOD");
-        const Id single_image_ptr_type =
-            ctx.TypePointer(spv::StorageClass::UniformConstant, texture.image_type);
-        const Id mip_idx = Sirit::ValidId(lod) ? lod : ctx.u32_zero_value;
-        image_ptr = ctx.OpAccessChain(single_image_ptr_type, image_ptr, std::array{mip_idx});
+        image_ptr = ResolveDynamicMipImagePtr(ctx, texture, lod);
     } else if (Sirit::ValidId(lod)) {
         LOG_WARNING(Render_Recompiler,
                     "ImageWrite with LOD on storage image without DynamicIndex fallback");

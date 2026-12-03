@@ -45,10 +45,11 @@ static Id FixImageAtomicCoords(EmitContext& ctx, Id coords, AmdGpu::ImageType im
     }
 }
 
-static Id GetImageAtomicPointer(EmitContext& ctx, u32 handle, Id coords, bool is_float) {
-    const auto& texture = ctx.images[handle & 0xFFFF];
+static Id GetImageAtomicPointer(EmitContext& ctx, const EmitContext::TextureDefinition& texture,
+                                Id coords, bool is_float) {
     const Id fixed_coords = FixImageAtomicCoords(ctx, coords, texture.view_type);
-    const Id spv_pointer_type = is_float ? ctx.image_f32 : ctx.image_u32;
+    const Id spv_pointer_type =
+        is_float ? ctx.image_f32 : (texture.is_signed ? ctx.image_s32 : ctx.image_u32);
     return ctx.OpImageTexelPointer(spv_pointer_type, texture.id, fixed_coords, ctx.ConstU32(0U));
 }
 
@@ -124,15 +125,32 @@ Id BufferAtomicU64(EmitContext& ctx, u32 handle, Id address, Id value, AtomicFun
 
 Id ImageAtomicB32(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value,
                   AtomicFunc atomic_func, bool is_float = false) {
-    const Id pointer{GetImageAtomicPointer(ctx, handle, coords, is_float)};
+    const auto& texture = ctx.images[handle & 0xFFFF];
+    const Id pointer{GetImageAtomicPointer(ctx, texture, coords, is_float)};
     const auto [scope, semantics]{BufferAtomicArgs(ctx)};
+    if (is_float) {
+        return (ctx.*atomic_func)(ctx.F32[1], pointer, scope, semantics, value);
+    }
+    if (texture.is_signed) {
+        const Id s32_value = ctx.OpBitcast(ctx.S32[1], value);
+        const Id result = (ctx.*atomic_func)(ctx.S32[1], pointer, scope, semantics, s32_value);
+        return ctx.OpBitcast(ctx.U32[1], result);
+    }
     return (ctx.*atomic_func)(ctx.U32[1], pointer, scope, semantics, value);
 }
 
 Id ImageAtomicU32CmpSwap(EmitContext& ctx, IR::Inst* inst, u32 handle, Id coords, Id value,
                          Id cmp_value, AtomicCmpSwpFunc atomic_func) {
-    const Id pointer{GetImageAtomicPointer(ctx, handle, coords, false)};
+    const auto& texture = ctx.images[handle & 0xFFFF];
+    const Id pointer{GetImageAtomicPointer(ctx, texture, coords, false)};
     const auto [scope, semantics]{BufferAtomicArgs(ctx)};
+    if (texture.is_signed) {
+        const Id s32_value = ctx.OpBitcast(ctx.S32[1], value);
+        const Id s32_cmp = ctx.OpBitcast(ctx.S32[1], cmp_value);
+        const Id result = (ctx.*atomic_func)(ctx.S32[1], pointer, scope, semantics, semantics,
+                                             s32_value, s32_cmp);
+        return ctx.OpBitcast(ctx.U32[1], result);
+    }
     return (ctx.*atomic_func)(ctx.U32[1], pointer, scope, semantics, semantics, value, cmp_value);
 }
 } // Anonymous namespace
@@ -414,7 +432,8 @@ static Id ImageAtomicFMinMax(EmitContext& ctx, IR::Inst* inst, u32 handle, Id co
         auto atomic_fn = is_min ? &Sirit::Module::OpAtomicFMin : &Sirit::Module::OpAtomicFMax;
         return ImageAtomicB32(ctx, inst, handle, coords, value, atomic_fn, true);
     } else {
-        const Id ptr{GetImageAtomicPointer(ctx, handle, coords, false)};
+        const auto& texture = ctx.images[handle & 0xFFFF];
+        const Id ptr{GetImageAtomicPointer(ctx, texture, coords, false)};
         return FMinMaxFallback(ctx, ptr, value, is_min);
     }
 }

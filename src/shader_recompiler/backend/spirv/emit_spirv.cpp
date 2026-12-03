@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <mutex>
 #include <span>
 #include <type_traits>
@@ -284,6 +285,17 @@ void SetupCapabilities(const Info& info, const Profile& profile, const RuntimeIn
         if (profile.supports_image_load_store_lod) {
             ctx.AddExtension("SPV_AMD_shader_image_load_store_lod");
             ctx.AddCapability(spv::Capability::ImageReadWriteLodAMD);
+        }
+    }
+    if (std::ranges::any_of(info.images, [](const auto& image) {
+            return image.mip_fallback_mode == MipStorageFallbackMode::DynamicIndex;
+        })) {
+        if (profile.supports_storage_image_array_dynamic_indexing) {
+            ctx.AddCapability(spv::Capability::StorageImageArrayDynamicIndexing);
+        }
+        if (profile.supports_storage_image_array_non_uniform_indexing) {
+            ctx.AddCapability(spv::Capability::ShaderNonUniform);
+            ctx.AddCapability(spv::Capability::StorageImageArrayNonUniformIndexing);
         }
     }
     if (info.has_image_gather) {

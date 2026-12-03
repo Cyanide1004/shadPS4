@@ -270,6 +270,7 @@ public:
     Id subgroup_local_invocation_id{};
     Id subgroup_lt_mask{};
     Id image_u32{};
+    Id image_s32{};
     Id image_f32{};
 
     Id bary_coord{};
@@ -286,7 +287,9 @@ public:
         Id sampled_type;
         Id image_type;
         AmdGpu::ImageType view_type;
+        u32 num_bindings = 1;
         bool is_integer = false;
+        bool is_signed = false;
         bool is_storage = false;
         MipStorageFallbackMode mip_fallback_mode{};
     };

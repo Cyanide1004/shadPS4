@@ -997,7 +997,8 @@ void EmitContext::DefineImagesAndSamplers() {
         const bool is_integer = AmdGpu::IsInteger(nfmt);
         const bool is_storage = image_desc.is_written;
         const auto mip_fallback_mode = image_desc.mip_fallback_mode;
-        const auto& data_types = GetAttributeType(*this, AmdGpu::GetNumberClass(nfmt));
+        const auto num_class = AmdGpu::GetNumberClass(nfmt);
+        const auto& data_types = GetAttributeType(*this, num_class);
         const Id sampled_type = data_types[1];
         const Id image_type{ImageType(*this, image_desc, sampled_type)};
 
@@ -1019,7 +1020,9 @@ void EmitContext::DefineImagesAndSamplers() {
             .sampled_type = is_storage ? sampled_type : TypeSampledImage(image_type),
             .image_type = image_type,
             .view_type = sharp.GetViewType(image_desc.is_array),
+            .num_bindings = num_bindings,
             .is_integer = is_integer,
+            .is_signed = num_class == AmdGpu::NumberClass::Sint,
             .is_storage = is_storage,
             .mip_fallback_mode = mip_fallback_mode,
         });
@@ -1028,6 +1031,7 @@ void EmitContext::DefineImagesAndSamplers() {
     if (std::ranges::any_of(info.images,
                             [](const ImageResource& image) { return image.is_atomic; })) {
         image_u32 = TypePointer(spv::StorageClass::Image, U32[1]);
+        image_s32 = TypePointer(spv::StorageClass::Image, S32[1]);
         image_f32 = TypePointer(spv::StorageClass::Image, F32[1]);
     }
     if (info.samplers.empty()) {
