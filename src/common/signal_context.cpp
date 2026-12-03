@@ -61,4 +61,40 @@ bool IsExecuteError(void* ctx) {
 #endif
 }
 
+void ZeroSrtRegisterAndAdvanceRip(void* ctx, bool is_rdi, u64 length) {
+#if defined(_WIN32)
+    auto* context = static_cast<EXCEPTION_POINTERS*>(ctx)->ContextRecord;
+    if (is_rdi) {
+        context->Rdi = 0;
+    } else {
+        context->R10 = 0;
+    }
+    context->Rip += length;
+#elif defined(__APPLE__) && defined(ARCH_X86_64)
+    auto* ss = &static_cast<ucontext_t*>(ctx)->uc_mcontext->__ss;
+    if (is_rdi) {
+        ss->__rdi = 0;
+    } else {
+        ss->__r10 = 0;
+    }
+    ss->__rip += length;
+#elif defined(__FreeBSD__) && defined(ARCH_X86_64)
+    auto* mc = &static_cast<ucontext_t*>(ctx)->uc_mcontext;
+    if (is_rdi) {
+        mc->mc_rdi = 0;
+    } else {
+        mc->mc_r10 = 0;
+    }
+    mc->mc_rip += length;
+#elif defined(ARCH_X86_64)
+    auto* gregs = static_cast<ucontext_t*>(ctx)->uc_mcontext.gregs;
+    if (is_rdi) {
+        gregs[REG_RDI] = 0;
+    } else {
+        gregs[REG_R10] = 0;
+    }
+    gregs[REG_RIP] += length;
+#endif
+}
+
 } // namespace Common
