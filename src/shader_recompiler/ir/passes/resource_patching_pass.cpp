@@ -295,8 +295,11 @@ void PatchImageSharp(const ResourceDiscovery& resource, Info& info, Descriptors&
         } else if (lod_arg.IsImmediate()) {
             image_res.mip_fallback_mode = MipStorageFallbackMode::ConstantIndex;
             image_res.constant_mip_index = lod_arg.U32();
-        } else {
+        } else if (!is_atomic) {
             image_res.mip_fallback_mode = MipStorageFallbackMode::DynamicIndex;
+        } else {
+            LOG_WARNING(Render_Recompiler,
+                        "Encountered image atomic with dynamic LOD, falling back to mip 0");
         }
     }
 

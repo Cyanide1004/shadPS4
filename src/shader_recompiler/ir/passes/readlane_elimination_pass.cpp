@@ -9,7 +9,7 @@ namespace Shader::Optimization {
 
 static IR::Inst* SearchChain(IR::Inst* inst, u32 lane) {
     while (inst->GetOpcode() == IR::Opcode::WriteLane) {
-        if (inst->Arg(2).U32() == lane) {
+        if (inst->Arg(2).IsImmediate() && inst->Arg(2).U32() == lane) {
             // We found a possible write lane source, return it.
             return inst;
         }
