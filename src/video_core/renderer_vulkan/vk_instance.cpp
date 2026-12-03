@@ -885,7 +885,7 @@ void Instance::LogDeviceFault() const {
         return;
     }
     vk::DeviceFaultCountsEXT counts{};
-    const auto count_result = device->getDeviceFaultInfoEXT(&counts, nullptr);
+    const auto count_result = device->getFaultInfoEXT(&counts, nullptr);
     if (count_result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "Failed to query device fault counts: {}",
                   vk::to_string(count_result));
@@ -899,7 +899,7 @@ void Instance::LogDeviceFault() const {
         .pVendorInfos = vendor_infos.empty() ? nullptr : vendor_infos.data(),
         .pVendorBinaryData = nullptr,
     };
-    const auto info_result = device->getDeviceFaultInfoEXT(&counts, &fault_info);
+    const auto info_result = device->getFaultInfoEXT(&counts, &fault_info);
     if (info_result != vk::Result::eSuccess && info_result != vk::Result::eIncomplete) {
         LOG_ERROR(Render_Vulkan, "Failed to query device fault info: {}",
                   vk::to_string(info_result));
