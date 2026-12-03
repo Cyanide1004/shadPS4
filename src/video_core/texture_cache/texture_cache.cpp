@@ -680,14 +680,14 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
 
     // If the image requested is a subresource of the image from cache record its location.
     if (view_mip > 0) {
-        desc.view_info.range.base.level = static_cast<u16>(std::min<u32>(
-            static_cast<u32>(desc.view_info.range.base.level) + view_mip,
-            std::numeric_limits<u16>::max()));
+        desc.view_info.range.base.level = static_cast<u16>(
+            std::min<u32>(static_cast<u32>(desc.view_info.range.base.level) + view_mip,
+                          std::numeric_limits<u16>::max()));
     }
     if (view_slice > 0) {
-        desc.view_info.range.base.layer = static_cast<u16>(std::min<u32>(
-            static_cast<u32>(desc.view_info.range.base.layer) + view_slice,
-            std::numeric_limits<u16>::max()));
+        desc.view_info.range.base.layer = static_cast<u16>(
+            std::min<u32>(static_cast<u32>(desc.view_info.range.base.layer) + view_slice,
+                          std::numeric_limits<u16>::max()));
     }
 
     return image_id;
