@@ -918,8 +918,8 @@ void Instance::LogDeviceFault() const {
     }
     for (u32 i = 0; i < counts.vendorInfoCount && i < vendor_infos.size(); ++i) {
         const auto& vendor = vendor_infos[i];
-        LOG_CRITICAL(Render_Vulkan, "  Fault vendor[{}]: code={:#x}, data={:#x}, description={}",
-                     i, vendor.vendorFaultCode, vendor.vendorFaultData,
+        LOG_CRITICAL(Render_Vulkan, "  Fault vendor[{}]: code={:#x}, data={:#x}, description={}", i,
+                     vendor.vendorFaultCode, vendor.vendorFaultData,
                      extract_desc(vendor.description));
     }
 }

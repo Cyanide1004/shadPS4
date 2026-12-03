@@ -964,8 +964,8 @@ void Rasterizer::PrepareTextures(const Shader::Info& stage, Shader::Backend::Bin
 
             if (mip_fallback_mode == Shader::MipStorageFallbackMode::ConstantIndex) {
                 ASSERT(num_bindings == 1);
-                const u64 level =
-                    static_cast<u64>(desc.view_info.range.base.level) + image_desc.constant_mip_index;
+                const u64 level = static_cast<u64>(desc.view_info.range.base.level) +
+                                  image_desc.constant_mip_index;
                 desc.view_info.range.base.level =
                     static_cast<u16>(std::min<u64>(level, std::numeric_limits<u16>::max()));
                 desc.view_info.range.extent.levels = 1;
