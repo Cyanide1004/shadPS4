@@ -258,15 +258,30 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
             ctx.OpStore(pointer, value);
         }
     };
+    const auto check_valid = [&](Id id) {
+        if (!Sirit::ValidId(id)) {
+            LOG_ERROR(Render_Vulkan, "Invalid output attribute {} in {} stage", attr, ctx.hw_stage);
+            return false;
+        }
+        return true;
+    };
     if (IR::IsParam(attr)) {
         const u32 attr_index{u32(attr) - u32(IR::Attribute::Param0)};
         if (ctx.hw_stage == HwStage::Local) {
+            if (!check_valid(ctx.output_attr_array)) {
+                return;
+            }
             const auto component_ptr = ctx.TypePointer(spv::StorageClass::Output, ctx.F32[1]);
             return op_store(ctx.OpAccessChain(component_ptr, ctx.output_attr_array,
                                               ctx.ConstU32(attr_index), ctx.ConstU32(element)));
         } else {
+            if (attr_index >= ctx.output_params.size() ||
+                ctx.output_params[attr_index].num_components == 0) {
+                LOG_ERROR(Render_Vulkan, "Invalid output attribute {} in {} stage", attr,
+                          ctx.hw_stage);
+                return;
+            }
             const auto& info{ctx.output_params.at(attr_index)};
-            ASSERT(info.num_components > 0);
             if (info.num_components == 1) {
                 return op_store(info.id);
             } else {
@@ -277,6 +292,10 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
     }
     if (IR::IsMrt(attr)) {
         const u32 index{u32(attr) - u32(IR::Attribute::RenderTarget0)};
+        if (index >= ctx.frag_outputs.size() || ctx.frag_outputs[index].num_components == 0) {
+            LOG_ERROR(Render_Vulkan, "Invalid output attribute {} in {} stage", attr, ctx.hw_stage);
+            return;
+        }
         const auto& info{ctx.frag_outputs.at(index)};
         if (element < 3 && ctx.runtime_info.hw.fs.color_buffers[index].blend_self_scale) {
             // Emulates GCN's factor-scaled min/max blend: min/max(src*src, dst*dst).
@@ -290,23 +309,47 @@ void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 elemen
     }
     switch (attr) {
     case IR::Attribute::Position0:
+        if (!check_valid(ctx.output_position)) {
+            return;
+        }
         return op_store(
             ctx.OpAccessChain(ctx.output_f32, ctx.output_position, ctx.ConstU32(element)));
     case IR::Attribute::ClipDistance:
+        if (!check_valid(ctx.clip_distances)) {
+            return;
+        }
         return op_store(
             ctx.OpAccessChain(ctx.output_f32, ctx.clip_distances, ctx.ConstU32(element)));
     case IR::Attribute::CullDistance:
+        if (!check_valid(ctx.cull_distances)) {
+            return;
+        }
         return op_store(
             ctx.OpAccessChain(ctx.output_f32, ctx.cull_distances, ctx.ConstU32(element)));
     case IR::Attribute::PointSize:
+        if (!check_valid(ctx.output_point_size)) {
+            return;
+        }
         return op_store(ctx.output_point_size);
     case IR::Attribute::RenderTargetIndex:
+        if (!check_valid(ctx.output_layer)) {
+            return;
+        }
         return op_store(ctx.output_layer);
     case IR::Attribute::ViewportIndex:
+        if (!check_valid(ctx.output_viewport_index)) {
+            return;
+        }
         return op_store(ctx.output_viewport_index);
     case IR::Attribute::Depth:
+        if (!check_valid(ctx.frag_depth)) {
+            return;
+        }
         return op_store(ctx.frag_depth);
     case IR::Attribute::SampleMask: {
+        if (!check_valid(ctx.sample_mask)) {
+            return;
+        }
         const Id pointer{ctx.OpAccessChain(ctx.output_u32, ctx.sample_mask, ctx.u32_zero_value)};
         const Id current{ctx.OpLoad(ctx.U32[1], pointer)};
         ctx.OpStore(pointer,
