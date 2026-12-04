@@ -196,6 +196,8 @@ private:
     void ProcessCeQueue();
     void Process(std::stop_token stoken);
     void HandleGetLodStats(const PM4CmdGetLodStats* get_lod);
+    void HandleSetPredication(const PM4Header* header, u32 qid);
+    [[nodiscard]] bool IsPacketPredicatedOut(const PM4Header* header, u32 qid) const;
 
     struct GpuQueue {
         std::mutex m_access{};
@@ -205,6 +207,8 @@ private:
         std::vector<u32> ccb_buffer;
         std::queue<Task::Handle> submits{};
         ComputeProgram cs_state{};
+        bool predication_visible{};
+        bool predication_skip{};
     };
     std::array<GpuQueue, NumTotalQueues> mapped_queues{};
     std::queue<Task::Handle> ce_submits;

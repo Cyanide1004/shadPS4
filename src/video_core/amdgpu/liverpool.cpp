@@ -52,6 +52,8 @@ static const char* acb_task_name[] = NAME_ARRAY(ACB_TASK, MAX_NAMES);
 
 std::array<u8, 48_KB> Liverpool::ConstantEngine::constants_heap;
 
+static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
+
 static std::span<const u32> NextPacket(std::span<const u32> span, size_t offset) {
     if (offset > span.size()) {
         LOG_ERROR(
@@ -338,6 +340,15 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                     break;
                 }
                 default:
+                    if ((nop->data_block[0] & 0xffff0000u) == 0xc01e0000u && count > 1) {
+                        const u32 reg_offset = nop->data_block[0] & 0xffffu;
+                        const u32 reg_addr = Regs::ContextRegWordOffset + reg_offset;
+                        const u32 num_dwords = count - 1;
+                        if (reg_addr + num_dwords <= Regs::UconfigRegWordOffset) {
+                            std::memcpy(&regs.reg_array[reg_addr], &nop->data_block[1],
+                                        num_dwords * sizeof(u32));
+                        }
+                    }
                     break;
                 }
                 break;
@@ -452,7 +463,7 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::SetPredication: {
-                LOG_WARNING(Render, "Unimplemented IT_SET_PREDICATION");
+                HandleSetPredication(header, GfxQueueId);
                 break;
             }
             case PM4ItOpcode::IndexType: {
@@ -461,6 +472,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndex2: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndex2*>(header);
                 regs.max_index_size = draw_index->max_size;
                 regs.index_base_address.base_addr_lo = draw_index->index_base_lo;
@@ -479,6 +493,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndexOffset2: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_index_off =
                     reinterpret_cast<const PM4CmdDrawIndexOffset2*>(header);
                 regs.max_index_size = draw_index_off->max_size;
@@ -497,6 +514,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndexAuto: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_index = reinterpret_cast<const PM4CmdDrawIndexAuto*>(header);
                 regs.num_indices = draw_index->index_count;
                 regs.draw_initiator = draw_index->draw_initiator;
@@ -512,6 +532,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndirect: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_indirect = reinterpret_cast<const PM4CmdDrawIndirect*>(header);
                 const auto offset = draw_indirect->data_offset;
                 const auto stride = sizeof(DrawIndirectArgs);
@@ -531,6 +554,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndirectCountMulti: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_indirect =
                     reinterpret_cast<const PM4CmdDrawIndirectCountMulti*>(header);
                 const auto offset = draw_indirect->data_offset;
@@ -552,6 +578,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndirectMulti: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_indirect =
                     reinterpret_cast<const PM4CmdDrawIndirectMulti*>(header);
                 const auto offset = draw_indirect->data_offset;
@@ -572,6 +601,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndexIndirect: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_index_indirect =
                     reinterpret_cast<const PM4CmdDrawIndexIndirect*>(header);
                 const auto offset = draw_index_indirect->data_offset;
@@ -593,6 +625,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndexIndirectMulti: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_index_indirect =
                     reinterpret_cast<const PM4CmdDrawIndexIndirectMulti*>(header);
                 const auto offset = draw_index_indirect->data_offset;
@@ -614,6 +649,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DrawIndexIndirectCountMulti: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* draw_index_indirect =
                     reinterpret_cast<const PM4CmdDrawIndexIndirectCountMulti*>(header);
                 const auto offset = draw_index_indirect->data_offset;
@@ -638,6 +676,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DispatchDirect: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* dispatch_direct = reinterpret_cast<const PM4CmdDispatchDirect*>(header);
                 auto& cs_program = GetCsRegs();
                 cs_program.dim_x = dispatch_direct->dim_x;
@@ -657,6 +698,9 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                 break;
             }
             case PM4ItOpcode::DispatchIndirect: {
+                if (IsPacketPredicatedOut(header, GfxQueueId)) {
+                    break;
+                }
                 const auto* dispatch_indirect =
                     reinterpret_cast<const PM4CmdDispatchIndirect*>(header);
                 auto& cs_program = GetCsRegs();
@@ -708,7 +752,6 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
                     regs.cp_strmout_cntl.offset_update_done = 1;
                 } else if (event->event_index.Value() == EventIndex::ZpassDone) {
                     if (event->event_type.Value() == EventType::PixelPipeStatDump) {
-                        static constexpr u64 OcclusionCounterValidMask = 0x8000000000000000ULL;
                         static constexpr u64 OcclusionCounterStep = 0x2FFFFFFULL;
                         u64* results = event->Address<u64*>();
                         for (s32 i = 0; i < num_counter_pairs; ++i, results += 2) {
@@ -1135,6 +1178,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::DispatchDirect: {
+            if (IsPacketPredicatedOut(header, vqid + 1)) {
+                break;
+            }
             const auto* dispatch_direct = reinterpret_cast<const PM4CmdDispatchDirect*>(header);
             if (auto it = std::ranges::find(indirect_patches, header, &IndirectPatch::header);
                 it != indirect_patches.end()) {
@@ -1161,6 +1207,9 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             break;
         }
         case PM4ItOpcode::DispatchIndirect: {
+            if (IsPacketPredicatedOut(header, vqid + 1)) {
+                break;
+            }
             const auto* dispatch_indirect =
                 reinterpret_cast<const PM4CmdDispatchIndirectMec*>(header);
             auto& cs_program = GetCsRegs();
@@ -1236,6 +1285,10 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
             HandleGetLodStats(get_lod);
             break;
         }
+        case PM4ItOpcode::SetPredication: {
+            HandleSetPredication(header, vqid + 1);
+            break;
+        }
         default:
             UNREACHABLE_MSG("Unknown PM4 type 3 opcode {:#x} with count {}",
                             static_cast<u32>(opcode), header->type3.NumWords());
@@ -1255,6 +1308,92 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
 void Liverpool::HandleGetLodStats(const PM4CmdGetLodStats* get_lod) {
     LOG_DEBUG(Render, "IT_GET_LOD_STATS: buffer = {:#x}, offset = {:#x}", get_lod->Address(),
               get_lod->DataOffset());
+}
+
+void Liverpool::HandleSetPredication(const PM4Header* header, u32 qid) {
+    ASSERT(qid < NumTotalQueues);
+    auto& queue = mapped_queues[qid];
+    if (header->type3.NumWords() < 2) {
+        LOG_WARNING(Render, "IT_SET_PREDICATION packet too short: count = {}",
+                    header->type3.NumWords());
+        return;
+    }
+
+    const auto* set_pred = reinterpret_cast<const PM4CmdSetPredication*>(header);
+    const auto pred_op = set_pred->pred_op.Value();
+    if (pred_op == PM4CmdSetPredication::PredOp::Clear) {
+        queue.predication_visible = false;
+        queue.predication_skip = false;
+        return;
+    }
+
+    const VAddr addr = set_pred->Address();
+    auto* memory = Core::Memory::Instance();
+    bool visible = false;
+    bool known_op = true;
+
+    switch (pred_op) {
+    case PM4CmdSetPredication::PredOp::Zpass: {
+        const u64 read_size = static_cast<u64>(num_counter_pairs) * 2 * sizeof(u64);
+        if (addr && memory && memory->IsValidMapping(addr, read_size)) {
+            if (rasterizer && read_size > 0) {
+                rasterizer->ReadMemory(addr, read_size, true);
+            }
+            const auto* results = std::bit_cast<const u8*>(addr);
+            for (u32 i = 0; i < num_counter_pairs; ++i) {
+                u64 begin{};
+                u64 end{};
+                const u64 pair_offset = static_cast<u64>(i) * 2 * sizeof(u64);
+                std::memcpy(&begin, results + pair_offset, sizeof(begin));
+                std::memcpy(&end, results + pair_offset + sizeof(u64), sizeof(end));
+                if ((begin & OcclusionCounterValidMask) != 0 &&
+                    (end & OcclusionCounterValidMask) != 0 && begin != end) {
+                    visible = true;
+                    break;
+                }
+            }
+        }
+        break;
+    }
+    case PM4CmdSetPredication::PredOp::Bool32:
+    case PM4CmdSetPredication::PredOp::Bool64: {
+        const u64 read_size =
+            pred_op == PM4CmdSetPredication::PredOp::Bool32 ? sizeof(u32) : sizeof(u64);
+        if (addr && memory && memory->IsValidMapping(addr, read_size)) {
+            if (rasterizer) {
+                rasterizer->ReadMemory(addr, read_size, true);
+            }
+            u64 value{};
+            std::memcpy(&value, std::bit_cast<const void*>(addr), read_size);
+            visible = value != 0;
+        }
+        break;
+    }
+    default:
+        LOG_WARNING(Render, "Unhandled IT_SET_PREDICATION op {} at addr {:#x}",
+                    static_cast<u32>(pred_op), addr);
+        known_op = false;
+        break;
+    }
+
+    if (!known_op) {
+        queue.predication_visible = false;
+        queue.predication_skip = false;
+        return;
+    }
+
+    if (set_pred->continue_bit.Value() != 0) {
+        visible = queue.predication_visible || visible;
+    }
+    queue.predication_visible = visible;
+    const bool draw_if_visible = set_pred->pred_bool.Value() != 0;
+    queue.predication_skip = (visible != draw_if_visible);
+}
+
+bool Liverpool::IsPacketPredicatedOut(const PM4Header* header, u32 qid) const {
+    ASSERT(qid < NumTotalQueues);
+    return header->type3.predicate.Value() == PM4Predicate::PredEnable &&
+           mapped_queues[qid].predication_skip;
 }
 
 Liverpool::CmdBuffer Liverpool::CopyCmdBuffers(std::span<const u32> dcb, std::span<const u32> ccb) {

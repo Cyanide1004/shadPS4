@@ -1298,4 +1298,30 @@ struct PM4CmdGetLodStats {
 };
 static_assert(sizeof(PM4CmdGetLodStats) == 0x10);
 
+struct PM4CmdSetPredication {
+    enum class PredOp : u32 {
+        Clear = 0,
+        Zpass = 1,
+        PrimCount = 2,
+        Bool32 = 3,
+        Bool64 = 4,
+    };
+
+    PM4Type3Header header;
+    u32 start_addr_lo;
+    union {
+        BitField<0, 8, u32> start_addr_hi;
+        BitField<8, 1, u32> pred_bool;
+        BitField<12, 1, u32> hint;
+        BitField<16, 3, PredOp> pred_op;
+        BitField<31, 1, u32> continue_bit;
+        u32 control;
+    };
+
+    [[nodiscard]] VAddr Address() const {
+        return (u64(start_addr_hi.Value()) << 32) | u64(start_addr_lo);
+    }
+};
+static_assert(sizeof(PM4CmdSetPredication) == 0xC);
+
 } // namespace AmdGpu
