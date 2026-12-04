@@ -596,11 +596,15 @@ bool PipelineCache::RefreshGraphicsStages() {
 
     infos.fill(nullptr);
     modules.fill(nullptr);
+    runtime_infos.fill({});
 
     if (!bind_stage(HwStage::Fragment, SwStage::Fragment)) {
         const auto* fs_pgm = regs.ProgramForStage(static_cast<u32>(HwStage::Fragment));
-        if (regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Fragment)) && fs_pgm &&
-            fs_pgm->Address<u32*>()) {
+        const bool color_enabled =
+            regs.color_control.mode != AmdGpu::ColorControl::OperationMode::Disable &&
+            (regs.color_target_mask.raw & regs.color_shader_mask.raw) != 0;
+        if (color_enabled && regs.stage_enable.IsStageEnabled(static_cast<u32>(HwStage::Fragment)) &&
+            fs_pgm && fs_pgm->Address<u32*>()) {
             return false;
         }
     }
