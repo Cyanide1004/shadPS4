@@ -36,6 +36,9 @@ namespace Shader::Gcn {
 
 const u32* GetFetchShaderCode(const Info& info, u32 sgpr_base) {
     const u32* code;
+    if (sgpr_base + 1 >= info.user_data.size()) {
+        return nullptr;
+    }
     std::memcpy(&code, &info.user_data[sgpr_base], sizeof(code));
     return code;
 }
@@ -54,6 +57,9 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
     std::array<VsharpLoad, 104> loads{};
 
     const auto* code = GetFetchShaderCode(info, info.fetch_shader_sgpr_base);
+    if (!code) {
+        return false;
+    }
     const u32* ptr = code;
     while (true) {
         const u32 word0 = *(ptr++);
@@ -69,7 +75,9 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
             const u32 sbase = (word0 >> 9) & 0x3f;
             const u32 offset = word0 & 0xff;
             ASSERT(opcode == OpcodeSMRD::S_LOAD_DWORDX4);
-            loads[sdst] = VsharpLoad{offset, sbase * 2};
+            if (sdst < loads.size()) {
+                loads[sdst] = VsharpLoad{offset, sbase * 2};
+            }
         } else if (encoding == InstEncoding::VOP2) {
             const auto opcode = OpcodeVOP2((word0 >> 25) & 0x3f);
             const u32 src0 = word0 & 0x1ff;
@@ -106,8 +114,10 @@ bool ParseFetchShader(const Shader::Info& info, FetchShaderData& out_fetch_data)
                                        std::to_underlying(OpcodeMTBUF::TBUFFER_LOAD_FORMAT_X)) +
                                       1;
             }
-            attrib.sgpr_base = loads[srsrc].base_sgpr;
-            attrib.dword_offset = loads[srsrc].dword_offset;
+            if (srsrc < loads.size()) {
+                attrib.sgpr_base = loads[srsrc].base_sgpr;
+                attrib.dword_offset = loads[srsrc].dword_offset;
+            }
             attrib.inst_offset = word0 & 0xfff;
             attrib.instance_data = word1 & 0xff;
             if (encoding == InstEncoding::MTBUF) {
