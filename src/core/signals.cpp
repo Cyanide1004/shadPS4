@@ -327,6 +327,20 @@ void SignalHandler(int sig, siginfo_t* info, void* raw_context) {
 
 #endif
 
+namespace {
+
+thread_local const char* g_crash_phase = "none";
+thread_local u32 g_crash_detail1 = 0;
+thread_local u32 g_crash_detail2 = 0;
+
+} // namespace
+
+void SetCrashContext(const char* phase, u32 detail1, u32 detail2) noexcept {
+    g_crash_phase = phase;
+    g_crash_detail1 = detail1;
+    g_crash_detail2 = detail2;
+}
+
 SignalDispatch::SignalDispatch() {
 #if defined(_WIN32)
     ASSERT_MSG(handle = AddVectoredExceptionHandler(0, SignalHandler),
@@ -336,16 +350,22 @@ SignalDispatch::SignalDispatch() {
             try {
                 std::rethrow_exception(ex);
             } catch (const std::exception& e) {
-                LOG_CRITICAL(Core, "Uncaught C++ exception: {}", e.what());
+                LOG_CRITICAL(Core, "Uncaught C++ exception: {} (phase={}, d1={}, d2={})", e.what(),
+                             g_crash_phase, g_crash_detail1, g_crash_detail2);
             } catch (...) {
-                LOG_CRITICAL(Core, "Uncaught unknown C++ exception");
+                LOG_CRITICAL(Core, "Uncaught unknown C++ exception (phase={}, d1={}, d2={})",
+                             g_crash_phase, g_crash_detail1, g_crash_detail2);
             }
         } else {
-            LOG_CRITICAL(Core, "std::terminate called without an active exception");
+            LOG_CRITICAL(Core, "std::terminate called without active exception (phase={}, d1={}, d2={})",
+                         g_crash_phase, g_crash_detail1, g_crash_detail2);
         }
         std::abort();
     });
-    std::signal(SIGABRT, [](int) { LOG_CRITICAL(Core, "Received SIGABRT"); });
+    std::signal(SIGABRT, [](int) {
+        LOG_CRITICAL(Core, "Received SIGABRT (phase={}, d1={}, d2={})", g_crash_phase,
+                     g_crash_detail1, g_crash_detail2);
+    });
 #else
     struct sigaction action{};
     action.sa_sigaction = SignalHandler;

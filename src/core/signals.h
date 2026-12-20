@@ -64,6 +64,8 @@ private:
 #endif
 };
 
+void SetCrashContext(const char* phase, u32 detail1 = 0, u32 detail2 = 0) noexcept;
+
 using Signals = Common::Singleton<SignalDispatch>;
 
 } // namespace Core
