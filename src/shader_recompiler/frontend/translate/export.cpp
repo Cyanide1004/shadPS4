@@ -44,8 +44,9 @@ static u32 MaskFromExportFormat(u8 mask, AmdGpu::ShaderExportFormat export_forma
         // All components
         return mask;
     default:
-        UNREACHABLE_MSG("Unimplemented uncompressed export format {}",
-                        static_cast<u32>(export_format));
+        LOG_WARNING(Render_Recompiler, "Unimplemented uncompressed export format {}",
+                    static_cast<u32>(export_format));
+        return mask;
     }
 }
 
