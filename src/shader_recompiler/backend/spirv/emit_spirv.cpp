@@ -10,6 +10,7 @@
 #include <magic_enum/magic_enum.hpp>
 
 #include "common/assert.h"
+#include "core/signals.h"
 #include "common/func_traits.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
@@ -167,6 +168,7 @@ void Traverse(EmitContext& ctx, const IR::Program& program) {
             current_block = node.data.block;
             ctx.AddLabel(label);
             for (IR::Inst& inst : node.data.block->Instructions()) {
+                Core::SetCrashContext("EmitInst", static_cast<u32>(inst.GetOpcode()), label.value);
                 EmitInst(ctx, &inst);
             }
             ctx.first_to_last_label_map[label.value] = ctx.last_label;
@@ -681,13 +683,23 @@ void PatchPhiNodes(const IR::Program& program, EmitContext& ctx) {
 
 std::vector<u32> EmitSPIRV(const Profile& profile, const RuntimeInfo& runtime_info,
                            const IR::Program& program, Bindings& binding) {
+    Core::SetCrashContext("EmitContext", static_cast<u32>(program.info.hw_stage),
+                          static_cast<u32>(program.info.pgm_hash));
     EmitContext ctx{profile, runtime_info, program.info, binding};
+    Core::SetCrashContext("DefineMain");
     const Id main{DefineMain(ctx, program)};
+    Core::SetCrashContext("DefineEntryPoint");
     DefineEntryPoint(program.info, runtime_info, ctx, main);
+    Core::SetCrashContext("SetupCapabilities");
     SetupCapabilities(program.info, profile, runtime_info, ctx);
+    Core::SetCrashContext("SetupFloatMode");
     SetupFloatMode(ctx, profile, runtime_info, main);
+    Core::SetCrashContext("PatchPhiNodes");
     PatchPhiNodes(program, ctx);
-    return ctx.Assemble();
+    Core::SetCrashContext("Assemble");
+    auto spv = ctx.Assemble();
+    Core::SetCrashContext("none");
+    return spv;
 }
 
 Id EmitPhi(EmitContext& ctx, IR::Inst* inst) {

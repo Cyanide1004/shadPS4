@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include "common/assert.h"
+#include "core/signals.h"
 #include "common/div_ceil.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/frontend/fetch_shader.h"
@@ -81,11 +82,17 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     String(fmt::format("{:#x}", info.pgm_hash));
 
     AddCapability(spv::Capability::Shader);
+    Core::SetCrashContext("DefineArithmeticTypes");
     DefineArithmeticTypes();
+    Core::SetCrashContext("DefineInterfaces");
     DefineInterfaces();
+    Core::SetCrashContext("DefineSharedMemory");
     DefineSharedMemory();
+    Core::SetCrashContext("DefineBuffers");
     DefineBuffers();
+    Core::SetCrashContext("DefineImagesAndSamplers");
     DefineImagesAndSamplers();
+    Core::SetCrashContext("DefineFunctions");
     DefineFunctions();
 }
 
@@ -993,6 +1000,8 @@ Id ImageType(EmitContext& ctx, const ImageResource& desc, Id sampled_type) {
 void EmitContext::DefineImagesAndSamplers() {
     for (const auto& image_desc : info.images) {
         const auto sharp = image_desc.GetSharp(info);
+        Core::SetCrashContext("DefineImage", static_cast<u32>(images.size()),
+                              static_cast<u32>(sharp.GetViewType(image_desc.is_array)));
         const auto nfmt = image_desc.is_depth ? AmdGpu::NumberFormat::Float : sharp.GetNumberFmt();
         const bool is_integer = AmdGpu::IsInteger(nfmt);
         const bool is_storage = image_desc.is_written;
