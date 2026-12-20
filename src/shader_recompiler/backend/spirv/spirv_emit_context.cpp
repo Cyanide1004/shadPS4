@@ -1080,6 +1080,25 @@ void EmitContext::DefineSharedMemory() {
     }
 
     info.shared_guest_segment.size = runtime_info.hw.cs.shared_memory_size;
+    if (info.shared_guest_segment.size == 0 &&
+        info.shared_guest_segment.used_types != IR::Type::Void) {
+        const u32 scratch_reserve =
+            info.shared_scratch_segment.used_types != IR::Type::Void
+                ? info.shared_scratch_segment.size +
+                      std::max<u32>(info.shared_scratch_segment.alignment, 1u)
+                : 0u;
+        const u32 available = profile.max_shared_memory_size > scratch_reserve
+                                  ? profile.max_shared_memory_size - scratch_reserve
+                                  : 0u;
+        const u32 fallback_size = std::min<u32>(available, 32768u) & ~15u;
+        if (fallback_size > 0) {
+            LOG_WARNING(Render_Vulkan,
+                        "Compute shader {:#x} uses shared memory with size 0, falling back to {} "
+                        "bytes",
+                        info.pgm_hash, fallback_size);
+            info.shared_guest_segment.size = fallback_size;
+        }
+    }
 
     const auto make_type = [&](IR::Type type, Id element_type, u32 element_size,
                                std::string_view name, u32 offset, u32 segment_size) -> SharedSpv {

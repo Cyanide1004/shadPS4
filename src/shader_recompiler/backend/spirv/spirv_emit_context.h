@@ -330,12 +330,12 @@ public:
     }
 
     struct SharedSpv {
-        Id id;
-        Id element_type;
+        Id id{};
+        Id element_type{};
     };
 
     struct SharedDefinition {
-        std::array<SharedSpv, u32(PointerType::NumAlias)> aliases;
+        std::array<SharedSpv, u32(PointerType::NumAlias)> aliases{};
 
         template <class Self>
         auto& Alias(this Self& self, PointerType alias) {
@@ -343,8 +343,8 @@ public:
         }
     };
 
-    SharedDefinition shared_guest_def;
-    SharedDefinition shared_scratch_def;
+    SharedDefinition shared_guest_def{};
+    SharedDefinition shared_scratch_def{};
 
     Id EmitSharedMemoryAccess(const Id offset, PointerType pointer_type, bool is_scratch = false) {
         const PointerSize pointer_size = GetPointerSize(pointer_type);
@@ -360,15 +360,15 @@ public:
     }
 
     struct BufferSpv {
-        Id id;
-        Id pointer_type;
+        Id id{};
+        Id pointer_type{};
     };
 
     struct BufferDefinition {
-        u32 binding;
-        BufferType buffer_type;
-        std::array<Id, u32(PointerSize::NumClass)> offsets;
-        std::array<BufferSpv, u32(PointerType::NumAlias)> aliases;
+        u32 binding{};
+        BufferType buffer_type{};
+        std::array<Id, u32(PointerSize::NumClass)> offsets{};
+        std::array<BufferSpv, u32(PointerType::NumAlias)> aliases{};
 
         template <class Self>
         auto& Alias(this Self& self, PointerType alias) {
