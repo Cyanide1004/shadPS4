@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <csignal>
+#include <exception>
 #include <fmt/format.h>
 #include "common/arch.h"
 #include "common/assert.h"
@@ -329,6 +331,21 @@ SignalDispatch::SignalDispatch() {
 #if defined(_WIN32)
     ASSERT_MSG(handle = AddVectoredExceptionHandler(0, SignalHandler),
                "Failed to register exception handler.");
+    std::set_terminate([] {
+        if (const auto ex = std::current_exception()) {
+            try {
+                std::rethrow_exception(ex);
+            } catch (const std::exception& e) {
+                LOG_CRITICAL(Core, "Uncaught C++ exception: {}", e.what());
+            } catch (...) {
+                LOG_CRITICAL(Core, "Uncaught unknown C++ exception");
+            }
+        } else {
+            LOG_CRITICAL(Core, "std::terminate called without an active exception");
+        }
+        std::abort();
+    });
+    std::signal(SIGABRT, [](int) { LOG_CRITICAL(Core, "Received SIGABRT"); });
 #else
     struct sigaction action{};
     action.sa_sigaction = SignalHandler;
@@ -349,6 +366,8 @@ void SignalDispatch::RemoveHandlers() {
     // asserting here would get into an infinite loop until too
     // many nested exceptions makes the OS kill the process
 #if defined(_WIN32)
+    std::set_terminate(nullptr);
+    std::signal(SIGABRT, SIG_DFL);
     if (!(RemoveVectoredExceptionHandler(handle))) {
         LOG_CRITICAL(Core, "Failed to remove exception handler.");
         std::quick_exit(1);
