@@ -242,9 +242,9 @@ struct HwFragmentRuntimeInfo {
                aa_mask_per_pixel == other.aa_mask_per_pixel && aa_mask == other.aa_mask &&
                mask_export_num_samples == other.mask_export_num_samples &&
                std::ranges::equal(inputs.begin(),
-                                  inputs.begin() + std::min<u32>(num_inputs, IR::NumParams),
+                                  inputs.begin() + std::min<size_t>(num_inputs, inputs.size()),
                                   other.inputs.begin(),
-                                  other.inputs.begin() + std::min<u32>(num_inputs, IR::NumParams));
+                                  other.inputs.begin() + std::min<size_t>(num_inputs, inputs.size()));
     }
 };
 
