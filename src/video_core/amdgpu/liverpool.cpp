@@ -442,17 +442,34 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb) {
             }
             case PM4ItOpcode::SetShReg: {
                 const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-                const auto set_size = (count - 1) * sizeof(u32);
+                if (count <= 1) {
+                    break;
+                }
+                const u32 num_dwords = count - 1;
+                const auto set_size = static_cast<size_t>(num_dwords) * sizeof(u32);
 
                 if (set_data->reg_offset >= 0x200 &&
-                    set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4)) {
-                    ASSERT(set_size <= sizeof(ComputeProgram));
-                    auto* addr = reinterpret_cast<u32*>(&mapped_queues[GfxQueueId].cs_state) +
-                                 (set_data->reg_offset - 0x200);
-                    std::memcpy(addr, header + 2, set_size);
+                    set_data->reg_offset < (0x200 + sizeof(ComputeProgram) / sizeof(u32))) {
+                    const size_t offset_bytes =
+                        static_cast<size_t>(set_data->reg_offset - 0x200) * sizeof(u32);
+                    if (offset_bytes + set_size <= sizeof(ComputeProgram)) {
+                        auto* addr = reinterpret_cast<u8*>(&mapped_queues[GfxQueueId].cs_state) +
+                                     offset_bytes;
+                        std::memcpy(addr, header + 2, set_size);
+                    } else {
+                        LOG_WARNING(Render,
+                                    "Out-of-bounds gfx compute SetShReg: offset={:#x}, dwords={}",
+                                    set_data->reg_offset.Value(), num_dwords);
+                    }
                 } else {
-                    std::memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
-                                header + 2, set_size);
+                    const size_t reg_addr =
+                        static_cast<size_t>(Regs::ShRegWordOffset) + set_data->reg_offset;
+                    if (reg_addr + num_dwords <= regs.reg_array.size()) {
+                        std::memcpy(&regs.reg_array[reg_addr], header + 2, set_size);
+                    } else {
+                        LOG_WARNING(Render, "Out-of-bounds gfx SetShReg: offset={:#x}, dwords={}",
+                                    set_data->reg_offset.Value(), num_dwords);
+                    }
                 }
                 break;
             }
@@ -1157,17 +1174,31 @@ Liverpool::Task Liverpool::ProcessCompute(std::span<const u32> acb, u32 vqid) {
         }
         case PM4ItOpcode::SetShReg: {
             const auto* set_data = reinterpret_cast<const PM4CmdSetData*>(header);
-            const auto set_size = (header->type3.NumWords() - 1) * sizeof(u32);
+            const u32 num_words = header->type3.NumWords();
+            if (num_words <= 1) {
+                break;
+            }
+            const u32 num_dwords = num_words - 1;
+            const auto set_size = static_cast<size_t>(num_dwords) * sizeof(u32);
 
             if (set_data->reg_offset >= 0x200 &&
-                set_data->reg_offset <= (0x200 + sizeof(ComputeProgram) / 4)) {
-                ASSERT(set_size <= sizeof(ComputeProgram));
-                auto* addr = reinterpret_cast<u32*>(&mapped_queues[vqid + 1].cs_state) +
-                             (set_data->reg_offset - 0x200);
-                std::memcpy(addr, header + 2, set_size);
+                set_data->reg_offset < (0x200 + sizeof(ComputeProgram) / sizeof(u32))) {
+                const size_t offset_bytes =
+                    static_cast<size_t>(set_data->reg_offset - 0x200) * sizeof(u32);
+                if (offset_bytes + set_size <= sizeof(ComputeProgram)) {
+                    auto* addr = reinterpret_cast<u8*>(&mapped_queues[vqid + 1].cs_state) +
+                                 offset_bytes;
+                    std::memcpy(addr, header + 2, set_size);
+                } else {
+                    LOG_WARNING(Render,
+                                "Out-of-bounds compute SetShReg: vqid={}, offset={:#x}, dwords={}",
+                                vqid, set_data->reg_offset.Value(), num_dwords);
+                }
             } else {
-                std::memcpy(&regs.reg_array[Regs::ShRegWordOffset + set_data->reg_offset],
-                            header + 2, set_size);
+                LOG_WARNING(Render,
+                            "Ignoring non-compute SetShReg on compute queue: vqid={}, "
+                            "offset={:#x}, dwords={}",
+                            vqid, set_data->reg_offset.Value(), num_dwords);
             }
             break;
         }
