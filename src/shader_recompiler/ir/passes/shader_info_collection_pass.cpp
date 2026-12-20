@@ -259,7 +259,7 @@ void Visit(Info& info, const IR::Inst& inst, Profile const& profile) {
 
 void CollectShaderInfoPass(IR::Program& program, const Profile& profile) {
     Info& info = program.info;
-    for (IR::Block* const block : program.post_order_blocks) {
+    for (IR::Block* const block : program.blocks) {
         for (IR::Inst& inst : block->Instructions()) {
             Visit(info, inst, profile);
         }
