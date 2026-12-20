@@ -584,7 +584,11 @@ bool PipelineCache::RefreshGraphicsStages() {
 
         const auto params = AmdGpu::GetParams(*pgm);
         if (!params) {
-            LOG_WARNING(Render_Vulkan, "Shader binary info not found for {} stage", stage_in);
+            const auto* code = pgm->Address<const u32*>();
+            LOG_WARNING(Render_Vulkan,
+                        "Shader binary info not found for {} stage (addr={:#x}, code0={:#x}, "
+                        "code1={:#x})",
+                        stage_in, reinterpret_cast<VAddr>(code), code[0], code[1]);
             key.stage_hashes[stage_out_idx] = 0;
             infos[stage_out_idx] = nullptr;
             return false;
@@ -700,12 +704,16 @@ bool PipelineCache::RefreshGraphicsStages() {
 bool PipelineCache::RefreshComputeKey() {
     Shader::Backend::Bindings binding{};
     const auto& cs_pgm = liverpool->GetCsRegs();
-    if (!cs_pgm.Address<u32*>()) {
+    const auto* cs_code = cs_pgm.Address<const u32*>();
+    if (!cs_code) {
         return false;
     }
     const auto cs_params = AmdGpu::GetParams(cs_pgm);
     if (!cs_params) {
-        LOG_WARNING(Render_Vulkan, "Shader binary info not found for compute stage");
+        LOG_WARNING(Render_Vulkan,
+                    "Shader binary info not found for compute stage (addr={:#x}, code0={:#x}, "
+                    "code1={:#x})",
+                    reinterpret_cast<VAddr>(cs_code), cs_code[0], cs_code[1]);
         return false;
     }
     std::tie(infos[0], modules[0], compute_key.value) =
