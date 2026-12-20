@@ -3,6 +3,7 @@
 
 #include "common/assert.h"
 #include "core/emulator_settings.h"
+#include "core/signals.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
 #include "shader_recompiler/ir/attribute.h"
@@ -71,16 +72,47 @@ Id EmitReadConstBuffer(EmitContext& ctx, u32 handle, Id index) {
 }
 
 Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
+    Core::SetCrashContext("GetAttr", static_cast<u32>(attr), (index << 16) | comp);
     if (IR::IsParam(attr)) {
         const u32 param_index{u32(attr) - u32(IR::Attribute::Param0)};
-        const auto& param{ctx.input_params.at(param_index)};
+        if (param_index >= ctx.input_params.size()) {
+            LOG_ERROR(Render_Vulkan, "Input attribute {} out of bounds in {} stage", attr,
+                      ctx.hw_stage);
+            return ctx.f32_zero_value;
+        }
+        const auto& param{ctx.input_params[param_index]};
+        Core::SetCrashContext("GetAttrParam", param_index,
+                              (u32(param.is_array) << 24) | (u32(param.is_loaded) << 16) |
+                                  (param.num_components << 8) | comp);
+        if (param.num_components == 0 || !Sirit::ValidId(param.id) ||
+            !Sirit::ValidId(param.component_type)) {
+            LOG_ERROR(Render_Vulkan,
+                      "Undefined input attribute {} (comp={}, idx={}) in {} stage", attr, comp,
+                      index, ctx.hw_stage);
+            return ctx.f32_zero_value;
+        }
+        if (comp >= param.num_components) {
+            LOG_ERROR(Render_Vulkan,
+                      "Input attribute {} component {} out of range ({}) in {} stage", attr, comp,
+                      param.num_components, ctx.hw_stage);
+            return ctx.f32_zero_value;
+        }
         const Id value = [&] {
             if (param.is_array) {
                 ASSERT(param.num_components > 1);
                 if (param.is_loaded) {
+                    if (index >= param.id_array.size() || !Sirit::ValidId(param.id_array[index])) {
+                        LOG_ERROR(Render_Vulkan,
+                                  "Invalid per-vertex input attribute {} (idx={}) in {} stage",
+                                  attr, index, ctx.hw_stage);
+                        return ctx.f32_zero_value;
+                    }
                     return ctx.OpCompositeExtract(param.component_type, param.id_array[index],
                                                   comp);
                 } else {
+                    if (!Sirit::ValidId(param.pointer_type)) {
+                        return ctx.f32_zero_value;
+                    }
                     return ctx.OpLoad(param.component_type,
                                       ctx.OpAccessChain(param.pointer_type, param.id,
                                                         ctx.ConstU32(index), ctx.ConstU32(comp)));
@@ -88,6 +120,9 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
             } else {
                 ASSERT(!param.is_loaded);
                 if (param.num_components > 1) {
+                    if (!Sirit::ValidId(param.pointer_type)) {
+                        return ctx.f32_zero_value;
+                    }
                     return ctx.OpLoad(
                         param.component_type,
                         ctx.OpAccessChain(param.pointer_type, param.id, ctx.ConstU32(comp)));
@@ -102,43 +137,81 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
         ctx.profile.supports_fragment_shader_barycentric) {
         ++comp;
     }
+    const auto check_builtin = [&](Id id) {
+        if (!Sirit::ValidId(id)) {
+            LOG_ERROR(Render_Vulkan, "Invalid builtin input attribute {} in {} stage", attr,
+                      ctx.hw_stage);
+            return false;
+        }
+        return true;
+    };
     switch (attr) {
     case IR::Attribute::Position0:
         ASSERT(ctx.sw_stage == SwStage::Geometry);
+        if (!check_builtin(ctx.gl_in)) {
+            return ctx.f32_zero_value;
+        }
         return ctx.OpLoad(ctx.F32[1],
                           ctx.OpAccessChain(ctx.input_f32, ctx.gl_in, ctx.ConstU32(index),
                                             ctx.ConstU32(0U), ctx.ConstU32(comp)));
     case IR::Attribute::FragCoord:
+        if (!check_builtin(ctx.frag_coord)) {
+            return ctx.f32_zero_value;
+        }
         return ctx.OpLoad(ctx.F32[1],
                           ctx.OpAccessChain(ctx.input_f32, ctx.frag_coord, ctx.ConstU32(comp)));
     case IR::Attribute::TessellationEvaluationPointU:
+        if (!check_builtin(ctx.tess_coord)) {
+            return ctx.f32_zero_value;
+        }
         return ctx.OpLoad(ctx.F32[1],
                           ctx.OpAccessChain(ctx.input_f32, ctx.tess_coord, ctx.u32_zero_value));
     case IR::Attribute::TessellationEvaluationPointV:
+        if (!check_builtin(ctx.tess_coord)) {
+            return ctx.f32_zero_value;
+        }
         return ctx.OpLoad(ctx.F32[1],
                           ctx.OpAccessChain(ctx.input_f32, ctx.tess_coord, ctx.ConstU32(1U)));
     case IR::Attribute::BaryCoordSmooth:
         if (ctx.profile.supports_amd_shader_explicit_vertex_parameter) {
+            if (!check_builtin(ctx.bary_coord_smooth)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(ctx.input_f32, ctx.bary_coord_smooth,
                                                             ctx.ConstU32(comp)));
         } else {
+            if (!check_builtin(ctx.bary_coord)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpCompositeExtract(ctx.F32[1], ctx.OpLoad(ctx.F32[3], ctx.bary_coord), comp);
         }
     case IR::Attribute::BaryCoordSmoothCentroid:
         if (ctx.profile.supports_amd_shader_explicit_vertex_parameter) {
+            if (!check_builtin(ctx.bary_coord_smooth_centroid)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpLoad(ctx.F32[1],
                               ctx.OpAccessChain(ctx.input_f32, ctx.bary_coord_smooth_centroid,
                                                 ctx.ConstU32(comp)));
         } else {
+            if (!check_builtin(ctx.bary_coord)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpCompositeExtract(
                 ctx.F32[1], ctx.OpInterpolateAtCentroid(ctx.F32[3], ctx.bary_coord), comp);
         }
     case IR::Attribute::BaryCoordSmoothSample:
         if (ctx.profile.supports_amd_shader_explicit_vertex_parameter) {
+            if (!check_builtin(ctx.bary_coord_smooth_sample)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpLoad(
                 ctx.F32[1],
                 ctx.OpAccessChain(ctx.input_f32, ctx.bary_coord_smooth_sample, ctx.ConstU32(comp)));
         } else {
+            if (!check_builtin(ctx.bary_coord) || !check_builtin(ctx.sample_index)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpCompositeExtract(
                 ctx.F32[1],
                 ctx.OpInterpolateAtSample(ctx.F32[3], ctx.bary_coord,
@@ -146,9 +219,15 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
                 comp);
         }
     case IR::Attribute::BaryCoordNoPersp:
+        if (!check_builtin(ctx.bary_coord_nopersp)) {
+            return ctx.f32_zero_value;
+        }
         return ctx.OpLoad(ctx.F32[1], ctx.OpAccessChain(ctx.input_f32, ctx.bary_coord_nopersp,
                                                         ctx.ConstU32(comp)));
     case IR::Attribute::BaryCoordNoPerspSample:
+        if (!check_builtin(ctx.bary_coord_nopersp_sample)) {
+            return ctx.f32_zero_value;
+        }
         return ctx.OpLoad(
             ctx.F32[1],
             ctx.OpAccessChain(ctx.input_f32, ctx.bary_coord_nopersp_sample, ctx.ConstU32(comp)));
@@ -156,18 +235,24 @@ Id EmitGetAttribute(EmitContext& ctx, IR::Attribute attr, u32 comp, u32 index) {
         ASSERT_MSG(comp < 3, "Invalid BaryCoordPullModel component {}", comp);
 
         if (ctx.profile.supports_amd_shader_explicit_vertex_parameter) {
+            if (!check_builtin(ctx.bary_coord_pull_model)) {
+                return ctx.f32_zero_value;
+            }
             return ctx.OpLoad(
                 ctx.F32[1],
                 ctx.OpAccessChain(ctx.input_f32, ctx.bary_coord_pull_model, ctx.ConstU32(comp)));
         }
 
-        // FragCoord.w is reciprocal clip W at the fragment center. Perspective barycentrics
-        // are (I/W)/(1/W) and (J/W)/(1/W), so multiplying by FragCoord.w recovers the
-        // pull-model values expected by the guest.
+        if (!check_builtin(ctx.frag_coord)) {
+            return ctx.f32_zero_value;
+        }
         const Id inv_w = ctx.OpLoad(
             ctx.F32[1], ctx.OpAccessChain(ctx.input_f32, ctx.frag_coord, ctx.ConstU32(3U)));
         if (comp == 2) {
             return inv_w;
+        }
+        if (!check_builtin(ctx.bary_coord)) {
+            return ctx.f32_zero_value;
         }
         const Id ij =
             ctx.OpCompositeExtract(ctx.F32[1], ctx.OpLoad(ctx.F32[3], ctx.bary_coord), comp + 1);

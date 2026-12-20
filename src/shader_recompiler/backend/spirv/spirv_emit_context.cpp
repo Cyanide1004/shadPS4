@@ -200,6 +200,8 @@ const VectorIds& GetAttributeType(EmitContext& ctx, AmdGpu::NumberClass num_clas
         return ctx.S32;
     case AmdGpu::NumberClass::Uint:
         return ctx.U32;
+    default:
+        return ctx.F32;
     }
 }
 
@@ -213,6 +215,8 @@ EmitContext::SpirvAttribute EmitContext::GetAttributeInfo(AmdGpu::NumberClass nu
         return {id, output ? output_u32 : input_u32, U32[1], num_components, true, loaded, array};
     case AmdGpu::NumberClass::Sint:
         return {id, output ? output_s32 : input_s32, S32[1], num_components, true, loaded, array};
+    default:
+        return {id, output ? output_f32 : input_f32, F32[1], num_components, false, loaded, array};
     }
 }
 
@@ -280,7 +284,11 @@ void EmitContext::DefineAmdPerVertexAttribs() {
     if (!profile.supports_amd_shader_explicit_vertex_parameter) {
         return;
     }
-    for (s32 i = 0; i < runtime_info.hw.fs.num_inputs; i++) {
+    const u32 raw_num_inputs = std::min<u32>(runtime_info.hw.fs.num_inputs, IR::NumParams);
+    const bool has_clip_distance_inputs = runtime_info.hw.fs.clip_distance_emulation;
+    const u32 num_inputs =
+        has_clip_distance_inputs && raw_num_inputs > 0 ? raw_num_inputs - 1 : raw_num_inputs;
+    for (u32 i = 0; i < num_inputs; i++) {
         const auto& input = runtime_info.hw.fs.inputs[i];
         if (input.IsDefault() || info.fs_interpolation[i].primary != Qualifier::PerVertex) {
             continue;
@@ -451,10 +459,11 @@ void EmitContext::DefineInputs() {
         }
 
         const bool has_clip_distance_inputs = runtime_info.hw.fs.clip_distance_emulation;
-        // Clip distances attribute vector is the last in inputs array
-        const auto num_inputs = runtime_info.hw.fs.num_inputs - (has_clip_distance_inputs ? 1 : 0);
+        const u32 raw_num_inputs = std::min<u32>(runtime_info.hw.fs.num_inputs, IR::NumParams);
+        const u32 num_inputs =
+            has_clip_distance_inputs && raw_num_inputs > 0 ? raw_num_inputs - 1 : raw_num_inputs;
 
-        for (s32 i = 0; i < num_inputs; i++) {
+        for (u32 i = 0; i < num_inputs; i++) {
             const auto& input = runtime_info.hw.fs.inputs[i];
             if (input.IsDefault()) {
                 continue;
@@ -463,6 +472,10 @@ void EmitContext::DefineInputs() {
             const u32 num_components = info.loads.NumComponents(param);
             const auto [primary, auxiliary] = info.fs_interpolation[i];
             const Id type = F32[num_components];
+            const bool is_per_vertex_array =
+                primary == Qualifier::PerVertex &&
+                (profile.supports_amd_shader_explicit_vertex_parameter ||
+                 profile.supports_fragment_shader_barycentric);
             const Id attr_id = [&] {
                 const auto bind_location = input.param_index + (has_clip_distance_inputs ? 1 : 0);
                 if (primary == Qualifier::PerVertex &&
@@ -472,7 +485,7 @@ void EmitContext::DefineInputs() {
                 }
                 return Name(DefineInput(type, bind_location), fmt::format("fs_in_attr{}", i));
             }();
-            if (primary == Qualifier::PerVertex) {
+            if (is_per_vertex_array) {
                 Decorate(attr_id, profile.supports_amd_shader_explicit_vertex_parameter
                                       ? spv::Decoration::ExplicitInterpAMD
                                       : spv::Decoration::PerVertexKHR);
@@ -480,15 +493,15 @@ void EmitContext::DefineInputs() {
                 Decorate(attr_id, primary == Qualifier::Flat ? spv::Decoration::Flat
                                                              : spv::Decoration::NoPerspective);
             }
-            if (auxiliary != Qualifier::None) {
+            if (auxiliary != Qualifier::None && !is_per_vertex_array) {
                 Decorate(attr_id, auxiliary == Qualifier::Centroid ? spv::Decoration::Centroid
                                                                    : spv::Decoration::Sample);
             }
             input_params[i] = GetAttributeInfo(AmdGpu::NumberClass::Float, attr_id, num_components,
-                                               false, false, primary == Qualifier::PerVertex);
+                                               false, false, is_per_vertex_array);
         }
 
-        if (has_clip_distance_inputs) {
+        if (has_clip_distance_inputs && num_inputs < IR::NumParams) {
             const auto type = F32[MaxEmulatedClipDistances];
             const auto attr_id = Name(DefineInput(type, 0), fmt::format("cldist_attr{}", 0));
             input_params[num_inputs] = GetAttributeInfo(AmdGpu::NumberClass::Float, attr_id,
@@ -534,8 +547,11 @@ void EmitContext::DefineInputs() {
         gl_in = Name(DefineVar(vertices_in, spv::StorageClass::Input), "gl_in");
         interfaces.push_back(gl_in);
 
-        const auto num_params = runtime_info.hw.gs.in_vertex_data_size / 4 - 1u;
-        for (int param_id = 0; param_id < num_params; ++param_id) {
+        const u32 raw_num_params = runtime_info.hw.gs.in_vertex_data_size >= 4
+                                       ? runtime_info.hw.gs.in_vertex_data_size / 4 - 1u
+                                       : 0u;
+        const u32 num_params = std::min<u32>(raw_num_params, IR::NumParams);
+        for (u32 param_id = 0; param_id < num_params; ++param_id) {
             const Id type{TypeArray(F32[4], ConstU32(num_verts_in))};
             const Id id{DefineInput(type, param_id)};
             Name(id, fmt::format("gs_in_attr{}", param_id));
@@ -656,7 +672,7 @@ void EmitContext::DefineOutputs() {
                 ++num_attrs;
             }
 
-            if (needs_clip_distance_emulation) {
+            if (needs_clip_distance_emulation && num_attrs < IR::NumParams) {
                 clip_distances = Id{DefineOutput(F32[MaxEmulatedClipDistances], 0)};
                 output_params[num_attrs] = GetAttributeInfo(
                     AmdGpu::NumberClass::Float, clip_distances, MaxEmulatedClipDistances, true);
