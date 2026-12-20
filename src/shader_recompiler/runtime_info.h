@@ -241,8 +241,10 @@ struct HwFragmentRuntimeInfo {
                mrt0_export_format == other.mrt0_export_format &&
                aa_mask_per_pixel == other.aa_mask_per_pixel && aa_mask == other.aa_mask &&
                mask_export_num_samples == other.mask_export_num_samples &&
-               std::ranges::equal(inputs.begin(), inputs.begin() + num_inputs, other.inputs.begin(),
-                                  other.inputs.begin() + num_inputs);
+               std::ranges::equal(inputs.begin(),
+                                  inputs.begin() + std::min<u32>(num_inputs, IR::NumParams),
+                                  other.inputs.begin(),
+                                  other.inputs.begin() + std::min<u32>(num_inputs, IR::NumParams));
     }
 };
 
@@ -252,7 +254,8 @@ struct HwComputeRuntimeInfo {
     std::array<bool, 3> tgid_enable;
 
     bool operator==(const HwComputeRuntimeInfo& other) const noexcept {
-        return workgroup_size == other.workgroup_size && tgid_enable == other.tgid_enable;
+        return shared_memory_size == other.shared_memory_size &&
+               workgroup_size == other.workgroup_size && tgid_enable == other.tgid_enable;
     }
 };
 
