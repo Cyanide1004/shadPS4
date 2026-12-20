@@ -174,7 +174,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
         BuildCommon(regs.ps_program);
         info.hw.fs.en_flags = regs.ps_input_ena;
         info.hw.fs.addr_flags = regs.ps_input_addr;
-        info.hw.fs.num_inputs = regs.num_interp;
+        info.hw.fs.num_inputs = std::min<u32>(regs.num_interp, Shader::IR::NumParams);
         info.hw.fs.front_face_all_bits = regs.barycentric_control.front_face_all_bits;
         info.hw.fs.depth_before_shader = regs.depth_shader_control.depth_before_shader;
         info.hw.fs.num_samples =
@@ -238,7 +238,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(HwStage stage, SwStag
             info.hw.fs.dual_source_blending = false;
         }
         const auto& ps_inputs = regs.ps_inputs;
-        for (u32 i = 0; i < regs.num_interp; i++) {
+        for (u32 i = 0; i < info.hw.fs.num_inputs; i++) {
             info.hw.fs.inputs[i] = {
                 .param_index = u16(ps_inputs[i].input_offset),
                 .is_default = u16(ps_inputs[i].use_default),
