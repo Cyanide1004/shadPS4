@@ -144,7 +144,20 @@ static LONG WINAPI SignalHandler(EXCEPTION_POINTERS* pExp) noexcept {
     const bool report_unhandled =
         use_static_windows_guest_red_zone_protection ? static_protection_exception : true;
     if (report_unhandled) {
-        LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
+        if (code == EXCEPTION_ACCESS_VIOLATION && pExp != nullptr &&
+            pExp->ExceptionRecord != nullptr && pExp->ExceptionRecord->NumberParameters >= 2) {
+            const ULONG_PTR access_type = pExp->ExceptionRecord->ExceptionInformation[0];
+            const ULONG_PTR fault_addr = pExp->ExceptionRecord->ExceptionInformation[1];
+            const char op = access_type == 0   ? 'R'
+                            : access_type == 1 ? 'W'
+                            : access_type == 8 ? 'X'
+                                               : '?';
+            LOG_CRITICAL(Debug,
+                         "Unhandled Exception code {:#x} at {} ({} fault_addr={:#x})", code,
+                         address, op, fault_addr);
+        } else {
+            LOG_CRITICAL(Debug, "Unhandled Exception code {:#x} at {}", code, address);
+        }
         Common::Singleton<Core::Emulator>::Instance()->Shutdown();
     }
 
