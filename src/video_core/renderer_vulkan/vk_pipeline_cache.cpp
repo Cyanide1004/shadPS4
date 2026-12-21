@@ -560,6 +560,36 @@ bool PipelineCache::RefreshGraphicsKey() {
     return true;
 }
 
+static void LogMissingBinaryInfo(HwStage stage, const u32* code) {
+    const VAddr addr = reinterpret_cast<VAddr>(code);
+    if (code[0] == 0xBEEB03FFu) {
+        const auto* bininfo = std::bit_cast<const AmdGpu::BinaryInfo*>(
+            code + (static_cast<size_t>(code[1]) + 1) * 2);
+        const VAddr info_addr = reinterpret_cast<VAddr>(bininfo);
+        if (bininfo->Valid()) {
+            const u32 bin_len = bininfo->length;
+            const u32 bin_type = bininfo->type;
+            LOG_WARNING(Render_Vulkan,
+                        "Shader binary info invalid for {} stage (addr={:#x}, code1={:#x}, "
+                        "info_addr={:#x}, bin_len={:#x}, type={})",
+                        stage, addr, code[1], info_addr, bin_len, bin_type);
+        } else {
+            u32 sig0{};
+            u32 sig1{};
+            std::memcpy(&sig0, bininfo, sizeof(sig0));
+            std::memcpy(&sig1, std::bit_cast<const u8*>(bininfo) + sizeof(sig0), sizeof(sig1));
+            LOG_WARNING(Render_Vulkan,
+                        "Shader binary info signature mismatch for {} stage (addr={:#x}, "
+                        "code1={:#x}, info_addr={:#x}, sig0={:#x}, sig1={:#x})",
+                        stage, addr, code[1], info_addr, sig0, sig1);
+        }
+        return;
+    }
+    LOG_WARNING(Render_Vulkan,
+                "Shader binary info not found for {} stage (addr={:#x}, code0={:#x}, code1={:#x})",
+                stage, addr, code[0], code[1]);
+}
+
 bool PipelineCache::RefreshGraphicsStages() {
     const auto& regs = liverpool->regs;
     auto& key = graphics_key;
@@ -584,11 +614,7 @@ bool PipelineCache::RefreshGraphicsStages() {
 
         const auto params = AmdGpu::GetParams(*pgm);
         if (!params) {
-            const auto* code = pgm->Address<const u32*>();
-            LOG_WARNING(Render_Vulkan,
-                        "Shader binary info not found for {} stage (addr={:#x}, code0={:#x}, "
-                        "code1={:#x})",
-                        stage_in, reinterpret_cast<VAddr>(code), code[0], code[1]);
+            LogMissingBinaryInfo(stage_in, pgm->Address<const u32*>());
             key.stage_hashes[stage_out_idx] = 0;
             infos[stage_out_idx] = nullptr;
             return false;
@@ -710,10 +736,7 @@ bool PipelineCache::RefreshComputeKey() {
     }
     const auto cs_params = AmdGpu::GetParams(cs_pgm);
     if (!cs_params) {
-        LOG_WARNING(Render_Vulkan,
-                    "Shader binary info not found for compute stage (addr={:#x}, code0={:#x}, "
-                    "code1={:#x})",
-                    reinterpret_cast<VAddr>(cs_code), cs_code[0], cs_code[1]);
+        LogMissingBinaryInfo(HwStage::Compute, cs_code);
         return false;
     }
     std::tie(infos[0], modules[0], compute_key.value) =
